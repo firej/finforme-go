@@ -237,3 +237,56 @@ func TestAdminCurrencyPrecisionPreservesSplits(t *testing.T) {
 		}
 	}
 }
+
+func TestFinanceAccountSignConsistency(t *testing.T) {
+	h := financeTestHandler(t)
+	in := validFinanceInput()
+	if _, err := h.saveTransaction(2, in); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind     string
+		display  float64
+		expected string
+	}{
+		{"INCOME", 100, "100"},
+		{"LIABILITY", -100, "-100"},
+		{"EQUITY", -100, "-100"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			if _, err := h.db.Exec("UPDATE accounts SET account_type=? WHERE id=1", tc.kind); err != nil {
+				t.Fatal(err)
+			}
+			accounts, err := h.getAccountsWithBalance(2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var account *models.Account
+			for _, a := range accounts {
+				if a.ID == 1 {
+					account = a
+				}
+			}
+			if account == nil || account.Balance != -100 || account.DisplayBalances()[0].Amount != tc.display {
+				t.Fatalf("unexpected account balance: %+v", account)
+			}
+			page, err := h.accountTransactionPage(context.Background(), 2, 1, accountPageFilter{})
+			if err != nil || len(page.Transactions) != 1 || page.Transactions[0]["account_balance"] != tc.display {
+				t.Fatal(page, err)
+			}
+			out, err := h.reconcileAccount(2, 1, in.PostDate, tc.expected, false)
+			if err != nil || !out.Matches {
+				t.Fatal(out, err)
+			}
+			mcpAccounts, err := h.accountsWithBalances(2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range mcpAccounts {
+				if a.ID == 1 && (a.Balance != 100 || a.Balances[0].Amount != 100) {
+					t.Fatalf("MCP balance changed: %+v", a)
+				}
+			}
+		})
+	}
+}

@@ -595,10 +595,8 @@ func (h *Handler) getAccountsWithBalance(userID int64) ([]*models.Account, error
 			acc.Description = description.String
 		}
 
-		acc.Balance = float64(balanceRaw) / 100.0
-		if acc.IsNegativeBalance() {
-			acc.Balance = -acc.Balance
-		}
+		// Keep the ledger sign. DisplayBalances handles income in the UI.
+		acc.Balance = balanceRaw / 100.0
 
 		allAccounts = append(allAccounts, &acc)
 		accountsMap[acc.ID] = &acc

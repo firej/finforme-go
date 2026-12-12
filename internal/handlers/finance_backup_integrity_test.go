@@ -83,3 +83,72 @@ func TestBackupRequestRejectsUnknownMode(t *testing.T) {
 		t.Fatal("unknown mode accepted")
 	}
 }
+
+func TestFinanceBackupPostingIntegrity(t *testing.T) {
+	h := financeTestHandler(t)
+	if _, err := h.saveTransaction(2, validFinanceInput()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := h.exportBackup(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, splits := range map[string][]backupSplit{
+		"empty":              nil,
+		"single":             {{1, -1, 1}},
+		"subunit difference": {{1, -1, 1}, {2, 99999999, 100000000}},
+		"one-sided FX":       {{1, -1, 1}, {3, -100, 1}},
+		"zero FX leg":        {{1, -1, 1}, {2, 2, 1}, {3, 0, 1}},
+		"container":          {{1, -1, 1}, {6, 1, 1}},
+		"large amounts":      {{1, -9007199254740991, 1}, {2, 9007199254740991, 1}, {4, 1, 100000000}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			input := *before
+			input.Transactions = append([]backupTransaction(nil), before.Transactions...)
+			input.Transactions[0].Splits = splits
+			for _, mode := range []string{"merge", "replace"} {
+				_, err := h.restoreBackup(2, &input, mode)
+				if _, ok := err.(validationError); !ok {
+					t.Fatalf("%s expected validation error, got %v", mode, err)
+				}
+			}
+			after, err := h.exportBackup(2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after.ExportedAt = before.ExportedAt
+			if !reflect.DeepEqual(before, after) {
+				t.Fatal("failed restore modified existing data")
+			}
+		})
+	}
+	before.Transactions[0].Splits = []backupSplit{{1, -1, 1}, {2, 3, 10}, {4, 70, 100}}
+	if _, err := h.restoreBackup(2, before, "replace"); err != nil {
+		t.Fatalf("balanced multi-split with different denominators: %v", err)
+	}
+}
+
+func TestFinanceDeletedPostingIntegrity(t *testing.T) {
+	h := financeTestHandler(t)
+	id, err := h.saveTransaction(2, validFinanceInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec("UPDATE splits SET value_num=value_num+1 WHERE tx_id=? AND account_id=1", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deleteTransaction(2, id); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.transactionHistory(2, id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.restoreDeletedTransaction(2, items[0].ID, "ui"); err == nil {
+		t.Fatal("unbalanced historical postings restored")
+	}
+	var n int
+	if err := h.db.QueryRow("SELECT COUNT(*) FROM transactions WHERE user_id=2").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

@@ -150,15 +150,26 @@ func (h *Handler) restoreDeletedTransaction(userID, historyID int64, source stri
 	if err = json.Unmarshal([]byte(b), &s); err != nil {
 		return 0, err
 	}
-	if len(s.Splits) == 0 {
-		return 0, validationError("Нет проводок для восстановления")
-	}
+	// Historical snapshots can come from older or imported backups. Check
+	// their postings against the actual accounts before making them live.
+	var balance splitBalance
 	for _, p := range s.Splits {
 		var commodity int64
-		var placeholder int
-		if err = tx.QueryRow(`SELECT commodity_id,placeholder FROM accounts WHERE user_id=? AND id=?`, userID, p.AccountID).Scan(&commodity, &placeholder); err != nil || commodity != p.CommodityID || placeholder != 0 {
+		var currency string
+		err = tx.QueryRow(`SELECT a.commodity_id,c.mnemonic FROM accounts a JOIN commodities c ON c.id=a.commodity_id
+			WHERE a.user_id=? AND a.id=? AND a.placeholder=0 AND a.account_type<>'ROOT'`, userID, p.AccountID).Scan(&commodity, &currency)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+		if err != nil || commodity != p.CommodityID {
 			return 0, validationError("Счёт удалён, стал контейнером или сменил валюту; восстановление отменено")
 		}
+		if err := balance.add(currency, p.Num, p.Denom); err != nil {
+			return 0, err
+		}
+	}
+	if err := balance.validate(); err != nil {
+		return 0, err
 	}
 	res, err := tx.Exec(`INSERT INTO transactions(user_id,num,post_date,enter_date,description,comment,tags) VALUES(?,?,?,?,?,?,?)`, userID, s.Num, s.Date, s.Entered, s.Description, s.Comment, s.Tags)
 	if err != nil {

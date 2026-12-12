@@ -309,6 +309,14 @@ func TestTemplates_Finance(t *testing.T) {
 	}
 }
 
+func TestTemplates_FinanceImportCSV(t *testing.T) {
+	data := baseData(testUser(), testAccountTree())
+	data["Accounts"] = []*models.Account{testAccount(2, models.AccountTypeBank)}
+	if err := render(buildTestTemplates(t), "finance_import_csv.html", data); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTemplates_FinanceTransactions(t *testing.T) {
 	tmpl := buildTestTemplates(t)
 	u := testUser()

@@ -125,6 +125,11 @@ func (h *Handler) accountsWithBalances(userID int64) ([]AccountBalance, error) {
 	}
 	byID := make(map[int64]*models.Account, len(accounts))
 	for _, a := range accounts {
+		// Preserve the existing MCP list_accounts convention, including for
+		// mixed-type subtrees. These objects belong only to this response.
+		if a.IsNegativeBalance() {
+			a.Balance = -a.Balance
+		}
 		byID[a.ID] = a
 	}
 	h.buildAccountTree(accounts, byID)
