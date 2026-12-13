@@ -50,7 +50,13 @@ func (h *Handler) FinanceIndex(w http.ResponseWriter, r *http.Request) {
 
 	// Если нет счетов, показываем welcome страницу
 	if len(accounts) == 0 {
+		hasData, err := hasFinanceData(h.db, userID)
+		if err != nil {
+			http.Error(w, "Не удалось проверить наличие финансовых данных", http.StatusInternalServerError)
+			return
+		}
 		data := h.pageData(userID, "finance")
+		data["HasFinanceData"] = hasData
 		data["Title"] = "finfor.me"
 		h.renderTemplate(w, "finance_welcome.html", data)
 		return
@@ -541,7 +547,21 @@ func (h *Handler) FinanceTransactionsByTag(w http.ResponseWriter, r *http.Reques
 // FinanceSettings - настройки
 func (h *Handler) FinanceSettings(w http.ResponseWriter, r *http.Request) {
 	userID, _ := h.getUserID(r)
+	hasData, err := hasFinanceData(h.db, userID)
+	if err != nil {
+		http.Error(w, "Не удалось проверить наличие финансовых данных", http.StatusInternalServerError)
+		return
+	}
 	data := h.pageData(userID, "settings")
+	data["HasFinanceData"] = hasData
+	if hasData {
+		var roots int
+		if err := h.db.QueryRow("SELECT COUNT(*) FROM accounts WHERE user_id=? AND account_type='ROOT'", userID).Scan(&roots); err != nil {
+			http.Error(w, "Не удалось проверить структуру книги", http.StatusInternalServerError)
+			return
+		}
+		data["MultipleRoots"] = roots > 1
+	}
 	data["Title"] = "Настройки"
 	if tokens, err := h.getAPITokens(userID); err == nil {
 		data["Tokens"] = tokens
@@ -661,15 +681,6 @@ func (h *Handler) getAccounts(userID int64) ([]*models.Account, error) {
 
 // flattenAccountsHierarchy возвращает плоский список счетов с правильной иерархией
 func (h *Handler) flattenAccountsHierarchy(accounts []*models.Account, accountsMap map[int64]*models.Account) []*models.Account {
-	// Находим ID корневого ROOT счета (если есть)
-	var rootID *int64
-	for _, acc := range accounts {
-		if acc.AccountType == models.AccountTypeRoot {
-			rootID = &acc.ID
-			break
-		}
-	}
-
 	// Находим счета верхнего уровня (дочерние ROOT или без родителя, исключая сам ROOT)
 	topLevelAccounts := make([]*models.Account, 0)
 	for _, acc := range accounts {
@@ -677,12 +688,14 @@ func (h *Handler) flattenAccountsHierarchy(accounts []*models.Account, accountsM
 		if acc.AccountType == models.AccountTypeRoot {
 			continue
 		}
-		// Счет верхнего уровня: без родителя или родитель - ROOT
-		isTopLevel := acc.ParentID == nil ||
-			(rootID != nil && *acc.ParentID == *rootID)
-		if isTopLevel {
-			topLevelAccounts = append(topLevelAccounts, acc)
+		// В старых объединённых книгах может быть несколько ROOT.
+		if acc.ParentID != nil {
+			parent := accountsMap[*acc.ParentID]
+			if parent == nil || parent.AccountType != models.AccountTypeRoot {
+				continue
+			}
 		}
+		topLevelAccounts = append(topLevelAccounts, acc)
 	}
 
 	// Сортируем счета верхнего уровня по имени
@@ -1146,6 +1159,11 @@ func (h *Handler) APIAccountSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.EqualFold(strings.TrimSpace(accountType), models.AccountTypeRoot) {
+		writeFinanceError(w, validationError("Нельзя назначить системный тип ROOT"))
+		return
+	}
+
 	commodityID, err := strconv.ParseInt(commodityIDStr, 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid commodity ID", http.StatusBadRequest)
@@ -1216,12 +1234,17 @@ func (h *Handler) APIAccountSave(w http.ResponseWriter, r *http.Request) {
 
 		var oldCurrency int64
 		var oldPlaceholder int
-		if err := tx.QueryRow(`SELECT commodity_id, placeholder FROM accounts WHERE id = ? AND user_id = ?`, accountID, userID).Scan(&oldCurrency, &oldPlaceholder); err != nil {
+		var oldType string
+		if err := tx.QueryRow(`SELECT commodity_id, placeholder, account_type FROM accounts WHERE id = ? AND user_id = ?`, accountID, userID).Scan(&oldCurrency, &oldPlaceholder, &oldType); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				writeFinanceError(w, validationError("Счёт не найден"))
 			} else {
 				writeFinanceError(w, err)
 			}
+			return
+		}
+		if oldType == models.AccountTypeRoot {
+			writeFinanceError(w, validationError("Системный ROOT нельзя изменять"))
 			return
 		}
 		if oldCurrency != commodityID {
@@ -1726,39 +1749,23 @@ func (h *Handler) deleteTransaction(userID, txID int64, sources ...string) error
 func (h *Handler) APIDataDelete(w http.ResponseWriter, r *http.Request) {
 	userID, authenticated := h.getUserID(r)
 	if !authenticated {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": "Not authenticated"})
+		writeBackupError(w, http.StatusUnauthorized, "Not authenticated")
 		return
 	}
-
-	// Начинаем транзакцию
 	tx, err := h.beginFinanceWrite(userID)
+	if err == nil {
+		defer tx.Rollback()
+		err = deleteUserFinanceData(tx, userID)
+		if err == nil {
+			err = tx.Commit()
+		}
+	}
 	if err != nil {
-		fmt.Printf("ERROR starting transaction: %v\n", err)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": err.Error()})
+		log.Printf("Error deleting financial data for user %d: %v", userID, err)
+		writeBackupError(w, http.StatusInternalServerError, "Не удалось удалить финансовые данные")
 		return
 	}
-	defer tx.Rollback()
-
-	// Удаляем счета, транзакции и сплиты пользователя
-	if err := deleteUserFinanceData(tx, userID); err != nil {
-		fmt.Printf("ERROR deleting user data: %v\n", err)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": err.Error()})
-		return
-	}
-
-	// Коммитим транзакцию
-	if err := tx.Commit(); err != nil {
-		fmt.Printf("ERROR committing transaction: %v\n", err)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": err.Error()})
-		return
-	}
-
-	log.Printf("User %d deleted all their data", userID)
-
+	log.Printf("User %d deleted their financial data", userID)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"result": "ok"})
 }
@@ -1774,21 +1781,6 @@ func (h *Handler) APIWelcomeCreateBase(w http.ResponseWriter, r *http.Request) {
 	if !authenticated {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": "Not authenticated"})
-		return
-	}
-
-	// Проверяем, есть ли уже счета у пользователя
-	var count int
-	err := h.db.QueryRow("SELECT COUNT(*) FROM accounts WHERE user_id = ?", userID).Scan(&count)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": err.Error()})
-		return
-	}
-
-	if count > 0 {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": "У вас уже есть счета"})
 		return
 	}
 
@@ -1811,6 +1803,14 @@ func (h *Handler) createBaseAccounts(userID int64) error {
 		return fmt.Errorf("failed to start transaction: %w", err)
 	}
 	defer tx.Rollback()
+
+	var hasAccounts bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM accounts WHERE user_id=?)", userID).Scan(&hasAccounts); err != nil {
+		return err
+	}
+	if hasAccounts {
+		return validationError("У вас уже есть счета")
+	}
 
 	// Получаем ID валюты RUB (по умолчанию 1)
 	commodityID := int64(1)
@@ -2074,6 +2074,9 @@ func (h *Handler) APIImportGnuCash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.allowBookUpload(w, userID) {
+		return
+	}
 	// Limit both memory use and the entire upload.
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	defer func() {
@@ -2119,8 +2122,7 @@ func (h *Handler) APIImportGnuCash(w http.ResponseWriter, r *http.Request) {
 	// Import from GnuCash database
 	if err := h.importFromGnuCash(userID, tempFile); err != nil {
 		log.Printf("Error importing GnuCash data: %v", err)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": err.Error()})
+		writeBookImportError(w, err)
 		return
 	}
 
@@ -2152,6 +2154,9 @@ func (h *Handler) APIImportGnuCashXML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.allowBookUpload(w, userID) {
+		return
+	}
 	// Limit both memory use and the entire upload.
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	defer func() {
@@ -2195,8 +2200,7 @@ func (h *Handler) APIImportGnuCashXML(w http.ResponseWriter, r *http.Request) {
 	// Import parsed data
 	if err := h.importFromGnuCashXML(userID, parsedData); err != nil {
 		log.Printf("Error importing GnuCash XML data: %v", err)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"result": "error", "message": err.Error()})
+		writeBookImportError(w, err)
 		return
 	}
 

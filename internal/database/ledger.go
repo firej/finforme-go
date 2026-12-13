@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
+	"log"
 )
 
 // InitLedgerDB also runs against the isolated SQLite databases used by tests.
@@ -47,5 +48,30 @@ func InitLedgerDB(db *sql.DB, sqlite bool) error {
 			return err
 		}
 	}
-	return nil
+	return ensureSingleRoot(db, sqlite)
+}
+
+func ensureSingleRoot(db *sql.DB, sqlite bool) error {
+	// Older merges could leave duplicate roots. Keep those books accessible
+	// for export and manual cleanup. Retry the index on the next startup.
+	var duplicates bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM accounts WHERE account_type='ROOT'
+		GROUP BY user_id HAVING COUNT(*) > 1)`).Scan(&duplicates); err != nil {
+		return err
+	}
+	if duplicates {
+		log.Print("Existing accounts contain multiple ROOTs per user. Deferring the unique ROOT index until cleanup.")
+		return nil
+	}
+	if sqlite {
+		_, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_one_root ON accounts(user_id) WHERE account_type='ROOT'`)
+		return err
+	}
+	// MariaDB allows multiple NULLs in a unique key.
+	if _, err := db.Exec(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS root_marker TINYINT
+		GENERATED ALWAYS AS (CASE WHEN account_type='ROOT' THEN 1 ELSE NULL END) VIRTUAL`); err != nil {
+		return fmt.Errorf("add ROOT marker: %w", err)
+	}
+	_, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_one_root ON accounts(user_id,root_marker)`)
+	return err
 }

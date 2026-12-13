@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -10,6 +9,7 @@ func TestFinanceGnuCashDuplicateAndChangedBook(t *testing.T) {
 	for _, kind := range []string{"repeat", "changed", "transaction overlap"} {
 		t.Run(kind, func(t *testing.T) {
 			h := financeTestHandler(t)
+			clearFinanceForTest(t, h, 2)
 			if err := h.importFromGnuCashXML(2, importFixture()); err != nil {
 				t.Fatal(err)
 			}
@@ -33,7 +33,7 @@ func TestFinanceGnuCashDuplicateAndChangedBook(t *testing.T) {
 					data.Transactions[0].Splits[i].AccountGUID += "new"
 				}
 			}
-			if err := h.importFromGnuCashXML(2, data); err == nil || !strings.Contains(err.Error(), "ранее импортированные") {
+			if err := h.importFromGnuCashXML(2, data); err != errFinanceNotEmpty {
 				t.Fatalf("expected duplicate explanation: %v", err)
 			}
 			after, err := h.exportBackup(2)
@@ -49,6 +49,7 @@ func TestFinanceGnuCashDuplicateAndChangedBook(t *testing.T) {
 }
 func TestFinanceGnuCashConcurrentDuplicate(t *testing.T) {
 	h := financeTestHandler(t)
+	clearFinanceForTest(t, h, 2)
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	for i := 0; i < 2; i++ {
@@ -60,7 +61,7 @@ func TestFinanceGnuCashConcurrentDuplicate(t *testing.T) {
 		err := <-results
 		if err == nil {
 			success++
-		} else if !strings.Contains(err.Error(), "ранее импортированные") {
+		} else if err != errFinanceNotEmpty {
 			t.Fatal(err)
 		}
 	}
@@ -77,6 +78,7 @@ func TestFinanceGnuCashConcurrentDuplicate(t *testing.T) {
 }
 func TestFinanceGnuCashHistoryIsAtomicAndPerUser(t *testing.T) {
 	h := financeTestHandler(t)
+	clearFinanceForTest(t, h, 2)
 	bad := importFixture()
 	bad.Accounts[0].ParentGUID = "missing"
 	if err := h.importFromGnuCashXML(2, bad); err == nil {
@@ -89,6 +91,7 @@ func TestFinanceGnuCashHistoryIsAtomicAndPerUser(t *testing.T) {
 	if count != 0 {
 		t.Fatal("failed import left identity history")
 	}
+	clearFinanceForTest(t, h, 1)
 	for _, user := range []int64{1, 2} {
 		if err := h.importFromGnuCashXML(user, importFixture()); err != nil {
 			t.Fatal(err)
@@ -97,6 +100,7 @@ func TestFinanceGnuCashHistoryIsAtomicAndPerUser(t *testing.T) {
 }
 func TestFinanceGnuCashHistorySurvivesBackup(t *testing.T) {
 	h := financeTestHandler(t)
+	clearFinanceForTest(t, h, 2)
 	if err := h.importFromGnuCashXML(2, importFixture()); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +112,8 @@ func TestFinanceGnuCashHistorySurvivesBackup(t *testing.T) {
 		t.Fatalf("missing history: %d", len(backup.GnuCashImportIDs))
 	}
 	// Restoring into another user exercises transfer with newly assigned account IDs.
-	if _, err := h.restoreBackup(1, backup, "replace"); err != nil {
+	clearFinanceForTest(t, h, 1)
+	if _, err := h.restoreBackup(1, backup, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.importFromGnuCashXML(1, importFixture()); err == nil {

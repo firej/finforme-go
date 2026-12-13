@@ -21,6 +21,7 @@ func (h *Handler) importFromGnuCashXML(userID int64, data *gnucash.ParsedData) e
 	if data == nil || len(data.Accounts) == 0 {
 		return fmt.Errorf("файл не содержит счетов")
 	}
+	hasRoot := false
 	accounts := map[string]gnucash.ParsedAccount{}
 	for _, a := range data.Accounts {
 		if a.GUID == "" || len(a.GUID) > 255 {
@@ -28,6 +29,15 @@ func (h *Handler) importFromGnuCashXML(userID int64, data *gnucash.ParsedData) e
 		}
 		if _, ok := accounts[a.GUID]; ok {
 			return fmt.Errorf("повторный идентификатор счёта %s", a.GUID)
+		}
+		if strings.EqualFold(strings.TrimSpace(a.AccountType), "ROOT") {
+			if hasRoot {
+				return errMultipleRoots
+			}
+			if a.ParentGUID != "" || a.AccountType != "ROOT" {
+				return validationError("Некорректный системный счёт ROOT")
+			}
+			hasRoot = true
 		}
 		accounts[a.GUID] = a
 	}
@@ -65,42 +75,11 @@ func (h *Handler) importFromGnuCashXML(userID int64, data *gnucash.ParsedData) e
 			return fmt.Errorf("операция %s не сбалансирована в исходной валюте", t.GUID)
 		}
 	}
-	tx, err := h.beginFinanceWrite(userID)
+	tx, err := h.beginBookImport(userID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// The user lock makes checking and recording source identities atomic even
-	// for concurrent uploads. Retain identities after local edits/deletions.
-	importedRows, err := tx.Query(`SELECT entity_kind,source_id FROM gnucash_import_ids WHERE user_id=?`, userID)
-	if err != nil {
-		return err
-	}
-	overlap := false
-	for importedRows.Next() {
-		var kind, source string
-		if err := importedRows.Scan(&kind, &source); err != nil {
-			importedRows.Close()
-			return err
-		}
-		if kind == "account" {
-			if _, ok := accounts[source]; ok {
-				overlap = true
-			}
-		}
-		if kind == "transaction" && seenTx[source] {
-			overlap = true
-		}
-	}
-	err = importedRows.Err()
-	importedRows.Close()
-	if err != nil {
-		return err
-	}
-	if overlap {
-		return fmt.Errorf("Этот файл содержит ранее импортированные счета или операции GnuCash. Повторный импорт отменён; данные не изменены. Синхронизация обновлённой книги пока не поддерживается.")
-	}
-
 	// Commodities are shared by all users. Serialize discovery/creation using
 	// the seeded commodity row, after taking the user's finance lock.
 	if _, err := tx.Exec(`UPDATE commodities SET id=id WHERE id=1`); err != nil {

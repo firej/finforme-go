@@ -8,6 +8,7 @@ import (
 func TestFinanceBackupCurrencyMetadataTransfer(t *testing.T) {
 	source := financeTestHandler(t)
 	target := financeTestHandler(t)
+	clearFinanceForTest(t, source, 2)
 	if err := source.importFromGnuCashXML(2, importFixture()); err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +22,8 @@ func TestFinanceBackupCurrencyMetadataTransfer(t *testing.T) {
 	if backup.Version != backupFormatVersion {
 		t.Fatal("wrong backup version")
 	}
-	if _, err := target.restoreBackup(2, backup, "replace"); err != nil {
+	clearFinanceForTest(t, target, 2)
+	if _, err := target.restoreBackup(2, backup, ""); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := target.exportBackup(2)
@@ -62,8 +64,13 @@ func TestFinanceBackupCurrencyValidationKeepsData(t *testing.T) {
 			case "conflict":
 				input.Commodities[0].Fullname = "Different currency name"
 			}
-			if _, err := h.restoreBackup(2, input, "replace"); err == nil {
-				t.Fatal("invalid metadata accepted")
+			// Use an empty target so the book guard cannot mask a metadata error.
+			clearFinanceForTest(t, h, 1)
+			if _, err := h.restoreBackup(1, input, ""); err == nil || err == errFinanceNotEmpty {
+				t.Fatalf("expected a currency validation error, got %v", err)
+			}
+			if exists, err := hasFinanceData(h.db, 1); err != nil || exists {
+				t.Fatal("rejected restore left data in target", err)
 			}
 			after, err := h.exportBackup(2)
 			if err != nil {
@@ -85,7 +92,8 @@ func TestFinanceBackupLegacyCurrencyCompatibility(t *testing.T) {
 	backup.Version = 1
 	backup.Commodities = nil
 	backup.Accounts[0].Currency = "CAD"
-	if _, err := h.restoreBackup(2, backup, "replace"); err != nil {
+	clearFinanceForTest(t, h, 2)
+	if _, err := h.restoreBackup(2, backup, ""); err != nil {
 		t.Fatal(err)
 	}
 	var fraction int

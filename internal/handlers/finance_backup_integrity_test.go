@@ -62,7 +62,8 @@ func TestFinanceBackupRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := h.restoreBackup(2, data, "replace")
+	clearFinanceForTest(t, h, 2)
+	result, err := h.restoreBackup(2, data, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestFinanceBackupPostingIntegrity(t *testing.T) {
 			input.Transactions[0].Splits = splits
 			for _, mode := range []string{"merge", "replace"} {
 				_, err := h.restoreBackup(2, &input, mode)
-				if _, ok := err.(validationError); !ok {
+				if _, ok := err.(validationError); !ok || err == errFinanceNotEmpty {
 					t.Fatalf("%s expected validation error, got %v", mode, err)
 				}
 			}
@@ -123,7 +124,8 @@ func TestFinanceBackupPostingIntegrity(t *testing.T) {
 		})
 	}
 	before.Transactions[0].Splits = []backupSplit{{1, -1, 1}, {2, 3, 10}, {4, 70, 100}}
-	if _, err := h.restoreBackup(2, before, "replace"); err != nil {
+	clearFinanceForTest(t, h, 2)
+	if _, err := h.restoreBackup(2, before, ""); err != nil {
 		t.Fatalf("balanced multi-split with different denominators: %v", err)
 	}
 }

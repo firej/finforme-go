@@ -260,8 +260,7 @@ func (h *Handler) exportBackup(userID int64) (*backupData, error) {
 
 // APIImportJSON восстанавливает данные из резервной копии.
 // Файл принимается либо как multipart-поле "file", либо как тело запроса.
-// Параметр mode: "replace" (по умолчанию) — удалить текущие данные перед
-// восстановлением, "merge" — добавить к существующим.
+// Восстановление возможно только в пустую книгу.
 func (h *Handler) APIImportJSON(w http.ResponseWriter, r *http.Request) {
 	userID, authenticated := h.getUserID(r)
 	if !authenticated {
@@ -269,6 +268,9 @@ func (h *Handler) APIImportJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.allowBookUpload(w, userID) {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, backupMaxUploadSize+(1<<20))
 	body, mode, err := readBackupRequest(r)
 	if err != nil {
@@ -286,7 +288,7 @@ func (h *Handler) APIImportJSON(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var vErr validationError
 		if errors.As(err, &vErr) {
-			writeBackupError(w, http.StatusBadRequest, vErr.Error())
+			writeBookImportError(w, vErr)
 			return
 		}
 		log.Printf("ERROR restoring backup for user %d: %v", userID, err)
@@ -314,7 +316,7 @@ func readBackupRequest(r *http.Request) ([]byte, string, error) {
 			_ = r.MultipartForm.RemoveAll()
 		}
 	}()
-	mode := "replace"
+	mode := "empty"
 
 	contentType := r.Header.Get("Content-Type")
 	if strings.HasPrefix(contentType, "multipart/form-data") {
@@ -368,10 +370,9 @@ func readBackupRequest(r *http.Request) ([]byte, string, error) {
 
 func normalizeBackupMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "", "replace":
-		return "replace"
-	case "merge":
-		return "merge"
+	case "", "empty", "replace", "merge":
+		// Old clients can still upload to an empty book only.
+		return "empty"
 	default:
 		return ""
 	}
@@ -462,6 +463,7 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 		}
 	}
 	// Предварительная проверка: типы счетов и ссылки внутри файла
+	hasRoot := false
 	fileAccounts := make(map[int64]*backupAccount, len(data.Accounts))
 	for i := range data.Accounts {
 		acc := &data.Accounts[i]
@@ -476,6 +478,15 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 		}
 		if !validAccountTypes[acc.AccountType] {
 			return nil, validationError(fmt.Sprintf("Неизвестный тип счёта «%s» у счёта «%s»", acc.AccountType, acc.Name))
+		}
+		if acc.AccountType == models.AccountTypeRoot {
+			if hasRoot {
+				return nil, errMultipleRoots
+			}
+			if acc.ParentID != nil {
+				return nil, validationError("Системный счёт ROOT не может иметь родителя")
+			}
+			hasRoot = true
 		}
 		fileAccounts[acc.ID] = acc
 	}
@@ -524,7 +535,7 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 	if err != nil {
 		return nil, err
 	}
-	tx, err := h.beginFinanceWrite(userID)
+	tx, err := h.beginBookImport(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -533,12 +544,6 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 	if err != nil {
 		return nil, err
 	}
-	if mode == "replace" {
-		if err := deleteUserFinanceData(tx, userID); err != nil {
-			return nil, err
-		}
-	}
-
 	// Счета вставляем послойно: сначала без родителя, затем те, чей родитель уже создан
 	accountIDs := make(map[int64]int64, len(data.Accounts))
 	pending := make([]backupAccount, len(data.Accounts))
@@ -648,17 +653,10 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 		return nil, err
 	}
 
-	// Merge identity history even for replace: local deletions must not reopen
-	// the same book for accidental duplicate imports. Old backups have no history.
+	// Only the imported book's identity history belongs to this user now.
 	for _, item := range data.GnuCashImportIDs {
-		var count int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM gnucash_import_ids WHERE user_id=? AND entity_kind=? AND source_id=?`, userID, item.Kind, item.SourceID).Scan(&count); err != nil {
+		if _, err := tx.Exec(`INSERT INTO gnucash_import_ids(user_id,entity_kind,source_id) VALUES(?,?,?)`, userID, item.Kind, item.SourceID); err != nil {
 			return nil, err
-		}
-		if count == 0 {
-			if _, err := tx.Exec(`INSERT INTO gnucash_import_ids(user_id,entity_kind,source_id) VALUES(?,?,?)`, userID, item.Kind, item.SourceID); err != nil {
-				return nil, err
-			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -695,7 +693,7 @@ func parseBackupTime(value string) (time.Time, error) {
 
 // deleteUserFinanceData удаляет все счета, транзакции и сплиты пользователя
 func deleteUserFinanceData(tx *sql.Tx, userID int64) error {
-	for _, table := range []string{"transaction_history", "csv_import_batches", "transaction_checks", "account_reconciliations"} {
+	for _, table := range []string{"gnucash_import_ids", "transaction_history", "csv_import_batches", "transaction_checks", "account_reconciliations"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE user_id=?", userID); err != nil {
 			return err
 		}

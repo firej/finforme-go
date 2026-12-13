@@ -257,7 +257,8 @@ func TestFinanceLedgerEightDecimalsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.restoreBackup(2, backup, "replace"); err != nil {
+	clearFinanceForTest(t, h, 2)
+	if _, err = h.restoreBackup(2, backup, ""); err != nil {
 		t.Fatal(err)
 	}
 	again, err := h.exportBackup(2)
@@ -327,7 +328,8 @@ func TestFinanceLedgerBackupPreservesHistoryAndReconciliation(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := financeTestHandler(t)
-	if _, err = target.restoreBackup(1, backup, "replace"); err != nil {
+	clearFinanceForTest(t, target, 1)
+	if _, err = target.restoreBackup(1, backup, ""); err != nil {
 		t.Fatal(err)
 	}
 	transferred, err := target.exportBackup(1)

@@ -130,7 +130,8 @@ func TestFinanceCommentBackup(t *testing.T) {
 	if err = json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.restoreBackup(2, &decoded, "replace"); err != nil {
+	clearFinanceForTest(t, h, 2)
+	if _, err = h.restoreBackup(2, &decoded, ""); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := h.exportBackup(2)
@@ -163,7 +164,8 @@ func TestFinanceCommentBackup(t *testing.T) {
 	if err = json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.restoreBackup(2, &decoded, "replace"); err != nil {
+	clearFinanceForTest(t, h, 2)
+	if _, err = h.restoreBackup(2, &decoded, ""); err != nil {
 		t.Fatal(err)
 	}
 	after, err = h.exportBackup(2)

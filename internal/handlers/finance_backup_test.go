@@ -63,13 +63,9 @@ func TestNormalizeSplitValue(t *testing.T) {
 }
 
 func TestNormalizeBackupMode(t *testing.T) {
-	if normalizeBackupMode("merge") != "merge" || normalizeBackupMode(" MERGE ") != "merge" {
-		t.Error("merge должен распознаваться независимо от регистра и пробелов")
-	}
-	// Пустое значение сохраняет прежний режим по умолчанию.
-	for _, in := range []string{"", "replace"} {
-		if got := normalizeBackupMode(in); got != "replace" {
-			t.Errorf("normalizeBackupMode(%q) = %q, ожидалось replace", in, got)
+	for _, in := range []string{"", "empty", "replace", " MERGE "} {
+		if got := normalizeBackupMode(in); got != "empty" {
+			t.Errorf("normalizeBackupMode(%q) = %q, want empty", in, got)
 		}
 	}
 }
@@ -95,8 +91,8 @@ func TestReadBackupRequest_Multipart(t *testing.T) {
 	if string(body) != `{"format":"finforme-backup"}` {
 		t.Errorf("неожиданное содержимое файла: %s", body)
 	}
-	if mode != "merge" {
-		t.Errorf("mode = %q, ожидалось merge", mode)
+	if mode != "empty" {
+		t.Errorf("mode = %q, ожидалось empty", mode)
 	}
 }
 
@@ -109,7 +105,7 @@ func TestReadBackupRequest_RawBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readBackupRequest: %v", err)
 	}
-	if len(body) == 0 || mode != "merge" {
+	if len(body) == 0 || mode != "empty" {
 		t.Errorf("body=%q mode=%q", body, mode)
 	}
 

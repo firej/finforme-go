@@ -31,13 +31,18 @@
       <div style="border-top:1px solid var(--border);margin:20px 0 16px;"></div>
 
       <div style="font-size:13px;font-weight:500;margin-bottom:4px;">Импорт из GnuCash</div>
+      {{if .MultipleRoots}}
+      <p class="form-hint">Обнаружено несколько системных счетов ROOT. Перед сменой книги <a href="#backup">проверьте резервную копию</a>.</p>
+      {{else if .HasFinanceData}}
+      <p class="form-hint">Импорт GnuCash доступен только в пустую книгу. <a href="#backup">Скачайте резервную копию</a>. Если хотите начать заново, отдельно <a href="#delete-finance">удалите все финансовые данные</a>.</p>
+      {{else}}
       <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Загрузите файл базы данных GnuCash (*.sqlite) для импорта счетов и транзакций.</p>
 
       <form id="importForm" enctype="multipart/form-data">
         <div class="form-group">
           <label class="form-label" for="fileInput">Файл базы данных GnuCash</label>
           <input class="form-input" type="file" id="fileInput" name="file" accept=".sqlite,.db" required>
-          <div class="form-hint">Поддерживаются только файлы SQLite базы данных GnuCash. Файлы с уже импортированными счетами или операциями будут отклонены.</div>
+          <div class="form-hint">Для файлов XML и .gnucash используйте <a href="/finance/">стартовую страницу</a>.</div>
         </div>
 
         <div id="progressDiv" style="display:none;margin-bottom:16px;">
@@ -61,23 +66,26 @@
         </ol>
       </div>
 
-      <div style="margin-top:10px;padding:10px 12px;background:var(--amber-subtle);border-radius:var(--radius-sm);font-size:12.5px;color:var(--text-secondary);">
-        <span style="font-weight:600;color:var(--amber);">Внимание!</span> Импорт добавит новые счета и транзакции к существующим данным.
-      </div>
+      {{end}}
     </div>
   </div>
 
   <!-- Резервная копия -->
-  <div class="card" style="overflow:hidden;margin-bottom:12px;">
+  <div id="backup" class="card" style="overflow:hidden;margin-bottom:12px;">
     <div style="padding:14px 16px;border-bottom:1px solid var(--border);font-size:13px;font-weight:600;">Резервная копия</div>
     <div style="padding:20px;">
       <div style="font-size:13px;font-weight:500;margin-bottom:4px;">Скачать копию</div>
-      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Все счета и транзакции в одном JSON-файле. Из него можно восстановить данные здесь же.</p>
+      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Все счета и транзакции в одном JSON-файле.</p>
       <a href="/api/v1/finance/export/json" class="btn btn-primary" style="margin-bottom:24px;">Экспортировать JSON</a>
 
       <div style="border-top:1px solid var(--border);margin:20px 0 16px;"></div>
 
       <div style="font-size:13px;font-weight:500;margin-bottom:4px;">Восстановить из копии</div>
+      {{if .MultipleRoots}}
+      <p role="alert" style="color:var(--red)">В этой книге несколько счетов ROOT. Экспорт сохранит их все. Восстановить такую копию без исправления структуры нельзя. Сохраните исходный файл и проверьте исправленную копию до удаления данных.</p>
+      {{else if .HasFinanceData}}
+      <p class="form-hint">Восстановление JSON доступно только в пустую книгу. Сохраните текущую копию и проверьте файл перед <a href="#delete-finance">удалением данных</a>. Импорт не удаляет и не объединяет книги.</p>
+      {{else}}
       <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Загрузите файл, скачанный кнопкой выше.</p>
 
       <form id="restoreForm">
@@ -85,14 +93,6 @@
           <label class="form-label" for="restoreFile">Файл резервной копии</label>
           <input class="form-input" type="file" id="restoreFile" name="file" accept=".json,application/json" required>
           <div class="form-hint">Поддерживаются JSON-файлы формата Finforme</div>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="restoreMode">Что делать с текущими данными</label>
-          <select class="form-input" id="restoreMode" name="mode">
-            <option value="replace">Заменить — удалить текущие счета и транзакции</option>
-            <option value="merge">Добавить — сохранить текущие данные и дополнить их</option>
-          </select>
         </div>
 
         <div id="restoreProgressDiv" style="display:none;margin-bottom:16px;">
@@ -107,9 +107,7 @@
         <button type="submit" id="restoreBtn" class="btn btn-primary">Восстановить</button>
       </form>
 
-      <div style="margin-top:16px;padding:10px 12px;background:var(--amber-subtle);border-radius:var(--radius-sm);font-size:12.5px;color:var(--text-secondary);">
-        <span style="font-weight:600;color:var(--amber);">Внимание!</span> В режиме «Заменить» текущие счета и транзакции будут удалены безвозвратно. Сделайте свежую копию перед восстановлением.
-      </div>
+      {{end}}
     </div>
   </div>
 
@@ -141,23 +139,27 @@
     </div>
   </div>
 
-  <!-- Опасная зона -->
-  <div class="card danger-zone">
+  {{if .HasFinanceData}}
+  <div id="delete-finance" class="card danger-zone">
     <div class="danger-zone-heading">Опасная зона</div>
     <div style="padding:20px;">
-      <p style="font-size:12.5px;color:var(--red);font-weight:500;margin-bottom:16px;">Внимание! Это действие необратимо!</p>
+      <p style="font-size:12.5px;color:var(--red);font-weight:500;margin-bottom:16px;">Удалятся счета, операции, история изменений, сверки и сведения об импортах. Учётная запись, токены и память ассистента сохранятся. <a href="#backup">Скачайте копию перед удалением</a>.</p>
       <button
         hx-delete="/api/v1/finance/delete"
-        hx-confirm="Вы уверены? Все данные будут удалены безвозвратно!"
+        hx-confirm="{{if .MultipleRoots}}Копию с несколькими ROOT нельзя восстановить без исправления. {{end}}Безвозвратно удалить все финансовые данные? Если новый файл не загрузится, прежние данные автоматически не вернутся."
+        hx-swap="none"
+        hx-on::response-error="alert('Не удалось удалить данные. Обновите страницу и проверьте состояние книги.')"
         hx-on::after-request="if(event.detail.successful) { window.location.href = '/finance/'; }"
         class="btn btn-danger">
         Удалить все данные
       </button>
     </div>
   </div>
+  {{end}}
 
 </div>
 
+{{if not .HasFinanceData}}
 <script>
 document.getElementById('importForm').addEventListener('submit', async function(e) {
   e.preventDefault();
@@ -212,7 +214,6 @@ document.getElementById('importForm').addEventListener('submit', async function(
 document.getElementById('restoreForm').addEventListener('submit', async function(e) {
   e.preventDefault();
   var fileInput = document.getElementById('restoreFile');
-  var mode = document.getElementById('restoreMode').value;
   var btn = document.getElementById('restoreBtn');
   var progressDiv = document.getElementById('restoreProgressDiv');
   var messageDiv = document.getElementById('restoreMessageDiv');
@@ -229,13 +230,8 @@ document.getElementById('restoreForm').addEventListener('submit', async function
     return;
   }
 
-  if (mode === 'replace' && !confirm('Текущие счета и транзакции будут удалены и заменены данными из файла. Продолжить?')) {
-    return;
-  }
-
   var fd = new FormData();
   fd.append('file', fileInput.files[0]);
-  fd.append('mode', mode);
   btn.disabled = true;
   progressDiv.style.display = '';
   messageDiv.style.display = 'none';
@@ -264,6 +260,7 @@ document.getElementById('restoreForm').addEventListener('submit', async function
   }
 });
 </script>
+{{end}}
 
 {{template "footer" .}}
 {{end}}

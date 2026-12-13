@@ -26,13 +26,22 @@
 
     <div class="card" style="padding:20px;display:flex;flex-direction:column;">
       <div style="font-size:14px;font-weight:600;margin-bottom:8px;">Импорт из GnuCash</div>
-      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;flex:1;">Импортируйте существующие счета и транзакции из файла GnuCash (.gnucash — сжатый XML). Повторный импорт той же книги будет отклонён.</p>
+      {{if .HasFinanceData}}
+      <p>В книге остались финансовые данные. Перед импортом сохраните копию и отдельно удалите данные в настройках.</p>
+      <a class="btn btn-ghost" href="/finance/settings#backup">Открыть настройки</a>
+      {{else}}
+      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;flex:1;">Импортируйте существующие счета и транзакции из файла GnuCash (.gnucash — сжатый XML). Импорт доступен только в пустую книгу.</p>
       <input type="file" id="gnucashFile" accept=".gnucash,.xml,.gz" style="display:none;" onchange="importGnuCashXML(this)">
       <button id="importXmlBtn" onclick="document.getElementById('gnucashFile').click()" class="btn btn-ghost" style="justify-content:center;">
         Выбрать файл .gnucash
       </button>
+      {{end}}
     </div>
   </div>
+
+  {{if not .HasFinanceData}}
+  <p><a href="/finance/settings#backup">Восстановить резервную копию JSON</a> · <a href="/finance/settings">Импортировать GnuCash SQLite</a></p>
+  {{end}}
 
   <div class="card" style="overflow:hidden;">
     <div style="padding:14px 16px;border-bottom:1px solid var(--border);font-size:13px;font-weight:600;">Что включает базовый набор счетов?</div>

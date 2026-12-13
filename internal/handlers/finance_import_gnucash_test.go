@@ -18,6 +18,7 @@ func importFixture() *gnucash.ParsedData {
 }
 func TestFinanceGnuCashCurrenciesAndEmptyDescription(t *testing.T) {
 	h := financeTestHandler(t)
+	clearFinanceForTest(t, h, 2)
 	if err := h.importFromGnuCashXML(2, importFixture()); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +59,7 @@ func TestFinanceGnuCashRollback(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := financeTestHandler(t)
+			clearFinanceForTest(t, h, 2)
 			d := importFixture()
 			change(d)
 			var before int
@@ -65,7 +67,7 @@ func TestFinanceGnuCashRollback(t *testing.T) {
 			if err := h.importFromGnuCashXML(2, d); err == nil {
 				t.Fatal("invalid import accepted")
 			}
-			for query, want := range map[string]int{`SELECT COUNT(*) FROM accounts`: 6, `SELECT COUNT(*) FROM transactions`: 0, `SELECT COUNT(*) FROM splits`: 0, `SELECT COUNT(*) FROM commodities`: before} {
+			for query, want := range map[string]int{`SELECT COUNT(*) FROM accounts`: 1, `SELECT COUNT(*) FROM transactions`: 0, `SELECT COUNT(*) FROM splits`: 0, `SELECT COUNT(*) FROM commodities`: before} {
 				var got int
 				if err := h.db.QueryRow(query).Scan(&got); err != nil {
 					t.Fatal(err)
@@ -79,6 +81,7 @@ func TestFinanceGnuCashRollback(t *testing.T) {
 }
 func TestFinanceGnuCashDeepHierarchy(t *testing.T) {
 	h := financeTestHandler(t)
+	clearFinanceForTest(t, h, 2)
 	d := importFixture()
 	parent := "root"
 	for i := 0; i < 20; i++ {

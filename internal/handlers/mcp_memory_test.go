@@ -148,7 +148,8 @@ func TestFinanceMemoryPaginationAndConcurrentSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.restoreBackup(2, backup, "replace"); err != nil {
+	clearFinanceForTest(t, h, 2)
+	if _, err := h.restoreBackup(2, backup, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.getMemory(ctx, 2, "same"); err != nil {
