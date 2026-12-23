@@ -578,60 +578,15 @@ func (h *Handler) FinanceSettings(w http.ResponseWriter, r *http.Request) {
 
 // getAccountsWithBalance загружает счета пользователя вместе с балансом (для сайдбара).
 func (h *Handler) getAccountsWithBalance(userID int64) ([]*models.Account, error) {
-	rows, err := h.db.Query(`
-		SELECT a.id, a.name, a.account_type, a.commodity_id, a.commodity_scu,
-		       a.non_std_scu, a.parent_id, a.code, a.description, a.hidden, a.placeholder,
-		       COALESCE(SUM(CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom), 0) AS balance, c.mnemonic
-		FROM accounts a
-		LEFT JOIN splits s ON a.id = s.account_id AND s.user_id = a.user_id
-		JOIN commodities c ON c.id = a.commodity_id
-		WHERE a.user_id = ?
-		GROUP BY a.id, a.name, a.account_type, a.commodity_id, a.commodity_scu, a.non_std_scu, a.parent_id, a.code, a.description, a.hidden, a.placeholder, c.mnemonic
-		ORDER BY a.name
-	`, userID)
+	accounts, err := h.ledger().Accounts(userID, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	allAccounts := make([]*models.Account, 0)
-	accountsMap := make(map[int64]*models.Account)
-
-	for rows.Next() {
-		var acc models.Account
-		var parentID sql.NullInt64
-		var code, description sql.NullString
-		var balanceRaw float64
-
-		err := rows.Scan(&acc.ID, &acc.Name, &acc.AccountType, &acc.CommodityID,
-			&acc.CommoditySCU, &acc.NonStdSCU, &parentID, &code, &description,
-			&acc.Hidden, &acc.Placeholder, &balanceRaw, &acc.Currency)
-		if err != nil {
-			return nil, err
-		}
-
-		if parentID.Valid {
-			acc.ParentID = &parentID.Int64
-		}
-		if code.Valid {
-			acc.Code = code.String
-		}
-		if description.Valid {
-			acc.Description = description.String
-		}
-
-		// Keep the ledger sign. DisplayBalances handles income in the UI.
-		acc.Balance = balanceRaw / 100.0
-
-		allAccounts = append(allAccounts, &acc)
-		accountsMap[acc.ID] = &acc
+	byID := make(map[int64]*models.Account, len(accounts))
+	for _, a := range accounts {
+		byID[a.ID] = a
 	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	result := h.flattenAccountsHierarchy(allAccounts, accountsMap)
-	return result, nil
+	return h.flattenAccountsHierarchy(accounts, byID), nil
 }
 
 func (h *Handler) getAccounts(userID int64) ([]*models.Account, error) {
@@ -883,44 +838,10 @@ func (h *Handler) renderDashboard(w http.ResponseWriter, r *http.Request, userID
 	data["Capital"] = capital
 	data["CapitalHistory"] = history
 
-	// 7 счетов-активов с самой свежей транзакционной активностью
-	topRows, err := h.db.Query(`
-		SELECT a.id, a.name, a.account_type,
-		       COALESCE(SUM(CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom), 0) / 100.0 AS balance,
-		       MAX(t.post_date) AS last_tx, c.mnemonic
-		FROM accounts a
-		JOIN splits s ON s.account_id = a.id
-		JOIN transactions t ON t.id = s.tx_id
-		JOIN commodities c ON c.id = a.commodity_id
-		WHERE a.user_id = ?
-		  AND a.account_type IN ('ASSET','BANK','CASH')
-		  AND a.hidden = 0
-		GROUP BY a.id, a.name, a.account_type, c.mnemonic
-		ORDER BY last_tx DESC
-		LIMIT 7
-	`, userID)
-	var topAccounts []map[string]interface{}
+	topAccounts, err := h.ledger().ActiveAccounts(userID, now, 7)
 	if err != nil {
-		fmt.Printf("ERROR querying top accounts: %v\n", err)
-	} else {
-		defer topRows.Close()
-		for topRows.Next() {
-			var id int64
-			var name, accountType, currency string
-			var balance float64
-			var lastTx sql.NullTime
-			if err := topRows.Scan(&id, &name, &accountType, &balance, &lastTx, &currency); err != nil {
-				fmt.Printf("ERROR scanning top account row: %v\n", err)
-				continue
-			}
-			topAccounts = append(topAccounts, map[string]interface{}{
-				"ID":          id,
-				"Name":        name,
-				"AccountType": accountType,
-				"Balance":     balance,
-				"Currency":    currency,
-			})
-		}
+		http.Error(w, "Не удалось загрузить активные счета", http.StatusInternalServerError)
+		return
 	}
 	data["TopAccounts"] = topAccounts
 
@@ -966,97 +887,6 @@ func (h *Handler) renderDashboard(w http.ResponseWriter, r *http.Request, userID
 	data["RecentTransactions"] = recentTx
 
 	h.renderTemplate(w, "index.html", data)
-}
-
-func (h *Handler) getAccountTransactions(userID, accountID int64, sortOrder string) []map[string]interface{} {
-	// Всегда получаем транзакции в хронологическом порядке для расчета баланса
-	// Используем JOIN вместо IN (SELECT ...) для лучшей производительности
-	rows, err := h.db.Query(`
-		SELECT t.id, t.description, COALESCE(t.comment,''), t.post_date, t.tags,
-		       s.id, s.account_id, s.value_num, s.value_denom,
-		       a.name, current_account.account_type
-		FROM transactions t
-		JOIN accounts current_filter ON current_filter.id = ? AND current_filter.user_id = ?
-		JOIN accounts current_account ON current_account.id = current_filter.id
-		JOIN splits s ON t.id = s.tx_id
-		LEFT JOIN accounts a ON s.account_id = a.id
-		WHERE t.user_id = ? AND EXISTS (SELECT 1 FROM splits own WHERE own.tx_id=t.id AND own.account_id=current_filter.id AND own.user_id=t.user_id)
-		ORDER BY t.post_date ASC, t.id ASC, s.id ASC
-	`, accountID, userID, userID)
-
-	if err != nil {
-		return []map[string]interface{}{}
-	}
-	defer rows.Close()
-
-	transactionsMap := make(map[int64]map[string]interface{})
-	transactionOrder := make([]int64, 0) // Сохраняем порядок транзакций
-
-	for rows.Next() {
-		var txID, splitID, splitAccountID, valueNum, valueDenom int64
-		var description, comment, tags, accountName, accountType string
-		var postDate time.Time
-
-		rows.Scan(&txID, &description, &comment, &postDate, &tags, &splitID, &splitAccountID,
-			&valueNum, &valueDenom, &accountName, &accountType)
-
-		if _, exists := transactionsMap[txID]; !exists {
-			transactionsMap[txID] = map[string]interface{}{
-				"id":            txID,
-				"description":   description,
-				"comment":       comment,
-				"post_date":     postDate.Format("02.01.2006"),
-				"post_date_raw": postDate,
-				"tags":          strings.Split(tags, ","),
-			}
-			transactionOrder = append(transactionOrder, txID)
-		}
-
-		if splitAccountID == accountID {
-			value := float64(valueNum) / float64(valueDenom)
-			if accountType == models.AccountTypeIncome {
-				value = -value
-			}
-			// Разделяем на приход (положительное) и расход (отрицательное)
-			if value > 0 {
-				previous, _ := transactionsMap[txID]["plus_balance_changing"].(float64)
-				transactionsMap[txID]["plus_balance_changing"] = previous + value
-			} else {
-				previous, _ := transactionsMap[txID]["balance_changing"].(float64)
-				transactionsMap[txID]["balance_changing"] = previous - value // Показываем расход как положительное число
-			}
-			previous, _ := transactionsMap[txID]["value_change"].(float64)
-			transactionsMap[txID]["value_change"] = previous + value // Знак для экранного накопительного баланса; проводки не меняются
-		} else {
-			transactionsMap[txID]["account_name"] = accountName
-			transactionsMap[txID]["account_id"] = splitAccountID
-		}
-	}
-
-	// Рассчитываем накопительный баланс (в хронологическом порядке)
-	var runningBalance float64 = 0
-	for _, txID := range transactionOrder {
-		if valueChange, ok := transactionsMap[txID]["value_change"].(float64); ok {
-			runningBalance += valueChange
-		}
-		transactionsMap[txID]["account_balance"] = runningBalance
-	}
-
-	// Формируем результат в нужном порядке
-	transactions := make([]map[string]interface{}, 0, len(transactionOrder))
-	if sortOrder == "desc" {
-		// Обратный порядок (от новых к старым)
-		for i := len(transactionOrder) - 1; i >= 0; i-- {
-			transactions = append(transactions, transactionsMap[transactionOrder[i]])
-		}
-	} else {
-		// Прямой порядок (от старых к новым)
-		for _, txID := range transactionOrder {
-			transactions = append(transactions, transactionsMap[txID])
-		}
-	}
-
-	return transactions
 }
 
 func (h *Handler) getTransaction(userID, txID int64) (*models.Transaction, []map[string]interface{}, []map[string]interface{}) {
@@ -1661,28 +1491,6 @@ func (h *Handler) APITransactionSave(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// txSaveInput — данные для создания/обновления транзакции
-type txSaveInput struct {
-	RequestID             string
-	ValueText, TargetText string // exact HTTP decimal input; older numeric clients remain supported
-	Source                string
-	TxID                  int64 // 0 — создать новую
-	Description           string
-	Comment               *string // nil preserves the current comment on update
-	PostDate              time.Time
-	PostTime              *string // nil preserves existing time
-	Tags                  string
-	Value                 float64  // сумма списания (в валюте счёта списания)
-	ValueTarget           *float64 // сумма зачисления (в валюте счёта зачисления)
-	DebitAccountID        int64    // счёт зачисления
-	CreditAccountID       int64    // счёт списания
-}
-
-// validationError — ошибка входных данных (API отдаёт её с кодом 400)
-type validationError string
-
-func (e validationError) Error() string { return string(e) }
-
 func (h *Handler) APITransactionDelete(w http.ResponseWriter, r *http.Request) {
 	userID, _ := h.getUserID(r)
 
@@ -1711,46 +1519,6 @@ func (h *Handler) APITransactionDelete(w http.ResponseWriter, r *http.Request) {
 
 	// Возвращаем пустой ответ для HTMX
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// deleteTransaction удаляет транзакцию пользователя вместе со сплитами.
-// Используется API и MCP-инструментами.
-func (h *Handler) deleteTransaction(userID, txID int64, sources ...string) error {
-	tx, err := h.beginFinanceWrite(userID)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	before, err := snapshotTransaction(tx, userID, txID)
-	if err != nil {
-		return err
-	}
-	if before == nil {
-		return validationError("Транзакция не найдена")
-	}
-	// Сначала удаляем все splits, связанные с транзакцией
-	if _, err := tx.Exec("DELETE FROM splits WHERE tx_id = ? AND user_id = ?", txID, userID); err != nil {
-		return err
-	}
-
-	// Затем удаляем саму транзакцию
-	result, err := tx.Exec("DELETE FROM transactions WHERE id = ? AND user_id = ?", txID, userID)
-	if err != nil {
-		return err
-	}
-	if rowsAffected, _ := result.RowsAffected(); rowsAffected == 0 {
-		return validationError("Транзакция не найдена")
-	}
-
-	source := "api"
-	if len(sources) > 0 {
-		source = sources[0]
-	}
-	if err := recordTransactionHistory(tx, userID, txID, "delete", source, before); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (h *Handler) APIDataDelete(w http.ResponseWriter, r *http.Request) {
@@ -2293,7 +2061,12 @@ func (h *Handler) APITransactionTableGet(w http.ResponseWriter, r *http.Request)
 		sortOrder = "desc"
 	}
 
-	transactions := h.getAccountTransactions(userID, accountID, sortOrder)
+	movements, err := h.ledger().AccountMovements(r.Context(), userID, accountID, sortOrder)
+	transactions := transactionRows(accountID, movements)
+	if err != nil {
+		http.Error(w, "Не удалось загрузить операции", http.StatusInternalServerError)
+		return
+	}
 
 	data := map[string]interface{}{
 		"Transactions": transactions,

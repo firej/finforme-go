@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/amount"
+	"github.com/evbogdanov/finforme/internal/ledger"
 )
 
 type backupReconciliation struct {
@@ -83,11 +84,11 @@ func exportLedgerBackup(tx *sql.Tx, userID int64, data *backupData) error {
 		return err
 	}
 	for i, item := range data.Reconciliations {
-		out, err := reconciliationState(tx, userID, item.AccountID, item.Date, amount.Decimal(item.Num, item.Denom), item.Denom)
+		out, err := ledger.ReconciliationState(tx, userID, item.AccountID, item.Date, amount.Decimal(item.Num, item.Denom), item.Denom)
 		if err != nil {
 			return err
 		}
-		data.Reconciliations[i].Stale = out.hash != hashes[i]
+		data.Reconciliations[i].Stale = out.Fingerprint() != hashes[i]
 	}
 	return nil
 }
@@ -103,7 +104,7 @@ func restoreLedgerBackup(tx *sql.Tx, userID int64, data *backupData, accounts, t
 		if s.Date.IsZero() || s.Entered.IsZero() || s.Date.Year() < 1000 || s.Date.Year() > 9999 || s.Entered.Year() < 1000 || s.Entered.Year() > 9999 {
 			return nil, validationError("Некорректная дата в истории")
 		}
-		if err := validateTransactionComment(&s.Comment); err != nil {
+		if err := ledger.ValidateComment(&s.Comment); err != nil {
 			return nil, err
 		}
 		for i, p := range s.Splits {
@@ -170,11 +171,11 @@ func restoreLedgerBackup(tx *sql.Tx, userID int64, data *backupData, accounts, t
 		if _, err := amount.Digits(item.Denom); err != nil {
 			return validationError(err.Error())
 		}
-		out, err := reconciliationState(tx, userID, id, item.Date, amount.Decimal(item.Num, item.Denom), item.Denom)
+		out, err := ledger.ReconciliationState(tx, userID, id, item.Date, amount.Decimal(item.Num, item.Denom), item.Denom)
 		if err != nil {
 			return err
 		}
-		hash := out.hash
+		hash := out.Fingerprint()
 		if item.Stale || !out.Matches {
 			hash = strings.Repeat("0", 64)
 		}

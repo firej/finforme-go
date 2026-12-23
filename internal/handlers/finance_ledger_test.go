@@ -23,7 +23,10 @@ func TestFinanceLedgerMultipleSplitsAndPages(t *testing.T) {
 	if _, err = h.db.Exec(`INSERT INTO splits(user_id,tx_id,account_id,value_num,value_denom) VALUES(2,?,1,-4000,100)`, id); err != nil {
 		t.Fatal(err)
 	}
-	rows := h.getAccountTransactions(2, 1, "asc")
+	rows, err := h.getAccountTransactions(2, 1, "asc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(rows) != 1 || rows[0]["account_balance"] != float64(-100) {
 		t.Fatalf("legacy rows: %+v", rows)
 	}

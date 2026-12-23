@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/evbogdanov/finforme/internal/ledger"
 	"github.com/evbogdanov/finforme/internal/models"
 )
 
@@ -141,52 +142,12 @@ func (h *Handler) accountsWithBalances(userID int64) ([]AccountBalance, error) {
 	return result, nil
 }
 
-// DashboardCurrencyTotal contains independent totals for one account currency.
-type DashboardCurrencyTotal struct {
-	Currency                                                           string
-	TotalAssets, TotalLiabilities, NetWorth, TotalIncome, TotalExpense float64
-}
+type DashboardCurrencyTotal = ledger.CurrencyTotal
 
 func (h *Handler) dashboardTotals(userID int64) ([]DashboardCurrencyTotal, error) {
-	rows, err := h.db.Query(`SELECT c.mnemonic,a.account_type,COALESCE(SUM(CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom),0)
- FROM accounts a JOIN commodities c ON c.id=a.commodity_id
- LEFT JOIN splits s ON s.account_id=a.id AND s.user_id=a.user_id
- WHERE a.user_id=? AND a.account_type IN ('ASSET','BANK','CASH','LIABILITY','INCOME','EXPENSE')
- GROUP BY c.mnemonic,a.account_type ORDER BY c.mnemonic,a.account_type`, userID)
+	result, err := h.ledger().CurrencyTotals(userID, time.Now())
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	totals := make(map[string]*DashboardCurrencyTotal)
-	for rows.Next() {
-		var currency, kind string
-		var raw float64
-		if err := rows.Scan(&currency, &kind, &raw); err != nil {
-			return nil, err
-		}
-		if totals[currency] == nil {
-			totals[currency] = &DashboardCurrencyTotal{Currency: currency}
-		}
-		total := totals[currency]
-		amount := float64(raw) / 100
-		switch kind {
-		case "ASSET", "BANK", "CASH":
-			total.TotalAssets += amount
-		case "LIABILITY":
-			total.TotalLiabilities -= amount
-		case "INCOME":
-			total.TotalIncome -= amount
-		case "EXPENSE":
-			total.TotalExpense += amount
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	result := make([]DashboardCurrencyTotal, 0, len(totals))
-	for _, total := range totals {
-		total.NetWorth = total.TotalAssets - total.TotalLiabilities
-		result = append(result, *total)
 	}
 	// Preferred display order; any other currencies follow alphabetically.
 	priority := func(currency string) int {

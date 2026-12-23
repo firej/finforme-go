@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/amount"
+	"github.com/evbogdanov/finforme/internal/ledger"
 	"github.com/evbogdanov/finforme/internal/models"
 )
 
@@ -347,7 +348,7 @@ func (h *Handler) APIImportCSVSave(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
-		if err := recordTransactionHistory(tx, userID, txID, "create", "import", nil); err != nil {
+		if err := ledger.RecordHistory(tx, userID, txID, "create", "import", nil); err != nil {
 			writeFinanceError(w, err)
 			return
 		}

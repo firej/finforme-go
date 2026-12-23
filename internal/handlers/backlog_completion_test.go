@@ -173,7 +173,10 @@ func TestFinanceIncomePresentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := splitSnapshot(t, h, id)
-	txs := h.getAccountTransactions(2, 4, "asc")
+	txs, err := h.getAccountTransactions(2, 4, "asc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(txs) != 1 || txs[0]["plus_balance_changing"] != 100.0 || txs[0]["account_balance"] != 100.0 {
 		t.Fatal(txs)
 	}
@@ -184,7 +187,10 @@ func TestFinanceIncomePresentation(t *testing.T) {
 	if _, err := h.saveTransaction(2, refund); err != nil {
 		t.Fatal(err)
 	}
-	txs = h.getAccountTransactions(2, 4, "asc")
+	txs, err = h.getAccountTransactions(2, 4, "asc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if txs[1]["balance_changing"] != 25.0 || txs[1]["account_balance"] != 75.0 {
 		t.Fatal(txs)
 	}

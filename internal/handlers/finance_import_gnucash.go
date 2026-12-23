@@ -7,6 +7,7 @@ import (
 
 	"github.com/evbogdanov/finforme/internal/amount"
 	"github.com/evbogdanov/finforme/internal/gnucash"
+	"github.com/evbogdanov/finforme/internal/ledger"
 )
 
 func currencyNamespace(s string) string {
@@ -221,7 +222,7 @@ func (h *Handler) importFromGnuCashXML(userID int64, data *gnucash.ParsedData) e
 				return err
 			}
 		}
-		if err := recordTransactionHistory(tx, userID, id, "create", "import", nil); err != nil {
+		if err := ledger.RecordHistory(tx, userID, id, "create", "import", nil); err != nil {
 			return err
 		}
 	}

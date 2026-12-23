@@ -456,7 +456,7 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 	}
 	seenTransactions := map[int64]bool{}
 	for _, t := range data.Transactions {
-		if err := validateTransactionComment(&t.Comment); err != nil {
+		if err := ledger.ValidateComment(&t.Comment); err != nil {
 			return nil, err
 		}
 		if t.ID <= 0 || seenTransactions[t.ID] {
@@ -593,7 +593,7 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 			result.Splits++
 		}
 		if len(data.History) == 0 {
-			if err := recordTransactionHistory(tx, userID, newTxID, "create", "import", nil); err != nil {
+			if err := ledger.RecordHistory(tx, userID, newTxID, "create", "import", nil); err != nil {
 				return nil, err
 			}
 		}
