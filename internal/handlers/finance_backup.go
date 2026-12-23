@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/big"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/amount"
+	"github.com/evbogdanov/finforme/internal/ledger"
 	"github.com/evbogdanov/finforme/internal/models"
 )
 
@@ -396,47 +396,6 @@ var validAccountTypes = map[string]bool{
 	models.AccountTypeEquity:    true,
 }
 
-// The backup stores quantities in account currencies, without a common
-// valuation for FX. Only quantities in the same currency can be summed.
-type splitBalance struct {
-	currency                  string
-	mixed, positive, negative bool
-	total                     big.Rat
-}
-
-func (b *splitBalance) add(currency string, num, denom int64) error {
-	if _, _, err := normalizeSplitValue(num, denom); err != nil {
-		return validationError(err.Error())
-	}
-	currency = strings.ToUpper(strings.TrimSpace(currency))
-	if currency == "" {
-		return validationError("Не указана валюта счёта проводки")
-	}
-	if num == 0 {
-		return nil
-	}
-	if b.currency == "" {
-		b.currency = currency
-	}
-	b.positive = b.positive || num > 0
-	b.negative = b.negative || num < 0
-	b.mixed = b.mixed || currency != b.currency
-	if !b.mixed {
-		b.total.Add(&b.total, big.NewRat(num, denom))
-	}
-	return nil
-}
-
-func (b *splitBalance) validate() error {
-	if !b.positive || !b.negative {
-		return validationError("Нужны как минимум две проводки — списание и зачисление")
-	}
-	if !b.mixed && b.total.Sign() != 0 {
-		return validationError("Сумма проводок в одной валюте должна равняться нулю")
-	}
-	return nil
-}
-
 // restoreBackup записывает данные из резервной копии в БД одной транзакцией.
 func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*backupRestoreResult, error) {
 	mode = normalizeBackupMode(mode)
@@ -512,7 +471,7 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 				return nil, validationError("Некорректная дата создания операции")
 			}
 		}
-		var balance splitBalance
+		var balance ledger.Balance
 		for _, s := range t.Splits {
 			account := fileAccounts[s.AccountID]
 			if account == nil {
@@ -522,11 +481,11 @@ func (h *Handler) restoreBackup(userID int64, data *backupData, mode string) (*b
 			if account.Placeholder != 0 || account.AccountType == models.AccountTypeRoot {
 				return nil, validationError(fmt.Sprintf("Операция %d ссылается на корневой или контейнерный счёт %d", t.ID, account.ID))
 			}
-			if err := balance.add(account.Currency, s.ValueNum, s.ValueDenom); err != nil {
+			if err := balance.AddImported(account.Currency, s.ValueNum, s.ValueDenom); err != nil {
 				return nil, validationError(fmt.Sprintf("Операция %d. %s", t.ID, err))
 			}
 		}
-		if err := balance.validate(); err != nil {
+		if err := balance.Validate(); err != nil {
 			return nil, validationError(fmt.Sprintf("Операция %d. %s", t.ID, err))
 		}
 	}

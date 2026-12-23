@@ -4,12 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/evbogdanov/finforme/internal/amount"
+	"github.com/evbogdanov/finforme/internal/ledger"
 )
 
 type auditIssue struct {
@@ -138,7 +138,9 @@ func (h *Handler) auditFinance(ctx context.Context, userID int64, page int) (fin
 		if currency, valid := split.validate(id, accounts, add); !valid {
 			current.invalid = true
 		} else if !current.invalid {
-			current.post(currency, split.num.Int64, split.denom.Int64)
+			if err := current.balance.Add(currency, split.num.Int64, split.denom.Int64); err != nil {
+				return financeAudit{}, err
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -187,27 +189,14 @@ func (s auditSplit) validate(txID int64, accounts map[int64]auditAccount, add fu
 }
 
 type auditTransaction struct {
-	id                                 int64
-	count                              int
-	currency                           string
-	mixed, invalid, positive, negative bool
-	total                              big.Rat
-}
-
-func (a *auditTransaction) post(currency string, num, denom int64) {
-	if a.currency == "" {
-		a.currency = currency
-	}
-	a.mixed = a.mixed || currency != a.currency
-	a.positive = a.positive || num > 0
-	a.negative = a.negative || num < 0
-	if !a.mixed {
-		a.total.Add(&a.total, big.NewRat(num, denom))
-	}
+	id      int64
+	count   int
+	invalid bool
+	balance ledger.Balance
 }
 
 func (a *auditTransaction) finish(report *financeAudit, add func(auditIssue)) {
-	if a.mixed && !a.invalid {
+	if a.balance.Mixed() && !a.invalid {
 		report.Mixed++
 	}
 	var problem string
@@ -216,13 +205,17 @@ func (a *auditTransaction) finish(report *financeAudit, add func(auditIssue)) {
 		problem = fmt.Sprintf("Недостаточно проводок (%d из 2)", a.count)
 	case a.invalid:
 		return // Never infer an imbalance from a partial set of amounts.
-	case !a.positive || !a.negative:
-		problem = "Нет списания или зачисления"
-	case !a.mixed && a.total.Sign() != 0:
-		delta := strings.TrimRight(strings.TrimRight(a.total.FloatString(8), "0"), ".")
-		problem = "Сумма проводок " + strings.ReplaceAll(delta, ".", ",") + " " + a.currency + " вместо нуля"
 	default:
-		return
+		switch a.balance.Validate() {
+		case nil:
+			return
+		case ledger.ErrUnbalanced:
+			diff, currency := a.balance.Difference()
+			delta := strings.TrimRight(strings.TrimRight(diff.FloatString(8), "0"), ".")
+			problem = "Сумма проводок " + strings.ReplaceAll(delta, ".", ",") + " " + currency + " вместо нуля"
+		case ledger.ErrMissingDirection:
+			problem = "Нет списания или зачисления"
+		}
 	}
 	add(auditIssue{TransactionID: a.id, Problem: problem})
 }

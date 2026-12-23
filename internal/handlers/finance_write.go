@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/evbogdanov/finforme/internal/amount"
-	"github.com/evbogdanov/finforme/internal/models"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/evbogdanov/finforme/internal/amount"
+	"github.com/evbogdanov/finforme/internal/ledger"
+	"github.com/evbogdanov/finforme/internal/models"
 )
 
 // Serialize financial writes for one user before reading any validation state.
@@ -73,15 +75,15 @@ func requireTransaction(tx *sql.Tx, userID, id int64) error {
 }
 
 // Hash the stored values so equivalent HTTP and MCP amounts and times agree.
-func transactionPayloadHash(in txSaveInput, value, fraction, target, targetFraction int64) string {
+func transactionPayloadHash(in txSaveInput, transfer ledger.Transfer) string {
 	comment := ""
 	if in.Comment != nil {
 		comment = *in.Comment
 	}
 	payload, _ := json.Marshal([]string{
 		in.PostDate.Format(time.DateTime), in.Description, comment, in.Tags,
-		strconv.FormatInt(in.CreditAccountID, 10), amount.Decimal(value, fraction),
-		strconv.FormatInt(in.DebitAccountID, 10), amount.Decimal(target, targetFraction),
+		strconv.FormatInt(in.CreditAccountID, 10), amount.Decimal(-transfer.Credit.Num, transfer.Credit.Denom),
+		strconv.FormatInt(in.DebitAccountID, 10), amount.Decimal(transfer.Debit.Num, transfer.Debit.Denom),
 	})
 	return fmt.Sprintf("%x", sha256.Sum256(payload))
 }
@@ -96,24 +98,16 @@ func (h *Handler) saveTransaction(userID int64, in txSaveInput) (int64, error) {
 	if in.TxID < 0 || in.PostDate.IsZero() {
 		return 0, validationError("Укажите корректные ID и дату транзакции")
 	}
-	if in.DebitAccountID == in.CreditAccountID {
-		return 0, validationError("Выберите разные счета списания и зачисления")
-	}
 	tx, err := h.beginFinanceWrite(userID)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	var debitCurrency, creditCurrency, debitFraction, creditFraction int64
-	for _, account := range []struct {
-		id       int64
-		currency *int64
-		fraction *int64
-	}{
-		{in.DebitAccountID, &debitCurrency, &debitFraction}, {in.CreditAccountID, &creditCurrency, &creditFraction},
-	} {
+	from := ledger.Account{ID: in.CreditAccountID}
+	to := ledger.Account{ID: in.DebitAccountID}
+	for _, account := range []*ledger.Account{&to, &from} {
 		var placeholder int
-		err := tx.QueryRow(`SELECT a.commodity_id, a.placeholder, c.fraction FROM accounts a JOIN commodities c ON c.id=a.commodity_id WHERE a.id = ? AND a.user_id = ?`, account.id, userID).Scan(account.currency, &placeholder, account.fraction)
+		err := tx.QueryRow(`SELECT a.commodity_id, a.placeholder, c.fraction FROM accounts a JOIN commodities c ON c.id=a.commodity_id WHERE a.id = ? AND a.user_id = ?`, account.ID, userID).Scan(&account.CommodityID, &placeholder, &account.Fraction)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, validationError("Счёт не найден")
 		}
@@ -124,39 +118,17 @@ func (h *Handler) saveTransaction(userID int64, in txSaveInput) (int64, error) {
 			return 0, validationError("Контейнерный счёт не может участвовать в транзакции — выберите конечный счёт")
 		}
 	}
-	valueNum, err := amount.Float(in.Value, creditFraction)
-	if in.ValueText != "" {
-		valueNum, err = amount.Parse(in.ValueText, creditFraction)
+	// Only legacy numeric clients need conversion. Exact text takes precedence.
+	value, target := in.ValueText, in.TargetText
+	if value == "" {
+		value = strconv.FormatFloat(in.Value, 'f', -1, 64)
 	}
+	if target == "" && in.ValueTarget != nil {
+		target = strconv.FormatFloat(*in.ValueTarget, 'f', -1, 64)
+	}
+	transfer, err := ledger.NewTransfer(from, to, value, target)
 	if err != nil {
 		return 0, validationError(err.Error())
-	}
-	if valueNum <= 0 {
-		return 0, validationError("Сумма должна быть положительной")
-	}
-	target := in.Value
-	if in.ValueTarget != nil {
-		target = *in.ValueTarget
-	}
-	targetNum, err := amount.Float(target, debitFraction)
-	targetText := in.TargetText
-	if in.ValueTarget == nil && targetText == "" {
-		targetText = in.ValueText
-	}
-	if targetText != "" {
-		targetNum, err = amount.Parse(targetText, debitFraction)
-	}
-	if err != nil {
-		return 0, validationError(err.Error())
-	}
-	if targetNum <= 0 {
-		return 0, validationError("Сумма должна быть положительной")
-	}
-	if debitCurrency == creditCurrency && valueNum != targetNum {
-		return 0, validationError("Суммы списания и зачисления в одной валюте должны совпадать")
-	}
-	if debitCurrency != creditCurrency && in.ValueTarget == nil && in.TargetText == "" {
-		return 0, validationError("Для разных валют укажите сумму зачисления")
 	}
 	before, err := snapshotTransaction(tx, userID, in.TxID)
 	if err != nil {
@@ -171,7 +143,7 @@ func (h *Handler) saveTransaction(userID int64, in txSaveInput) (int64, error) {
 	var requestKey, payloadHash string
 	if in.RequestID != "" {
 		requestKey = fmt.Sprintf("%x", sha256.Sum256([]byte(in.RequestID)))
-		payloadHash = transactionPayloadHash(in, valueNum, creditFraction, targetNum, debitFraction)
+		payloadHash = transactionPayloadHash(in, transfer)
 		var previousHash string
 		var previousID int64
 		err := tx.QueryRow("SELECT payload_hash,transaction_id FROM transaction_requests WHERE user_id=? AND request_key=?", userID, requestKey).Scan(&previousHash, &previousID)
@@ -213,8 +185,8 @@ func (h *Handler) saveTransaction(userID int64, in txSaveInput) (int64, error) {
 			return 0, err
 		}
 	}
-	for _, split := range []struct{ account, amount, denom int64 }{{in.DebitAccountID, targetNum, debitFraction}, {in.CreditAccountID, -valueNum, creditFraction}} {
-		if _, err := tx.Exec(`INSERT INTO splits (user_id,tx_id,account_id,value_num,value_denom) VALUES(?,?,?,?,?)`, userID, id, split.account, split.amount, split.denom); err != nil {
+	for _, split := range []ledger.Posting{transfer.Debit, transfer.Credit} {
+		if _, err := tx.Exec(`INSERT INTO splits (user_id,tx_id,account_id,value_num,value_denom) VALUES(?,?,?,?,?)`, userID, id, split.AccountID, split.Num, split.Denom); err != nil {
 			return 0, err
 		}
 	}

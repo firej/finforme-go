@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/amount"
+	"github.com/evbogdanov/finforme/internal/ledger"
 )
 
 type historySplit struct {
@@ -152,7 +153,7 @@ func (h *Handler) restoreDeletedTransaction(userID, historyID int64, source stri
 	}
 	// Historical snapshots can come from older or imported backups. Check
 	// their postings against the actual accounts before making them live.
-	var balance splitBalance
+	var balance ledger.Balance
 	for _, p := range s.Splits {
 		var commodity int64
 		var currency string
@@ -164,12 +165,12 @@ func (h *Handler) restoreDeletedTransaction(userID, historyID int64, source stri
 		if err != nil || commodity != p.CommodityID {
 			return 0, validationError("Счёт удалён, стал контейнером или сменил валюту; восстановление отменено")
 		}
-		if err := balance.add(currency, p.Num, p.Denom); err != nil {
-			return 0, err
+		if err := balance.AddImported(currency, p.Num, p.Denom); err != nil {
+			return 0, validationError(err.Error())
 		}
 	}
-	if err := balance.validate(); err != nil {
-		return 0, err
+	if err := balance.Validate(); err != nil {
+		return 0, validationError(err.Error())
 	}
 	res, err := tx.Exec(`INSERT INTO transactions(user_id,num,post_date,enter_date,description,comment,tags) VALUES(?,?,?,?,?,?,?)`, userID, s.Num, s.Date, s.Entered, s.Description, s.Comment, s.Tags)
 	if err != nil {
