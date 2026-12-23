@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -469,6 +470,10 @@ func (h *Handler) FinanceTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 	data["CommodityMap"] = commodityMap
 	data["MetadataOnly"] = transaction != nil && transactionMetadataOnly(debit, credit, commodityMap)
+	if transaction == nil {
+		w.Header().Set("Cache-Control", "no-store")
+		data["RequestID"] = rand.Text()
+	}
 	h.renderTemplate(w, "finance_transaction.html", data)
 }
 
@@ -1632,6 +1637,7 @@ func (h *Handler) APITransactionSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	savedID, err := h.saveTransaction(userID, txSaveInput{
+		RequestID: r.PostForm.Get("request_id"),
 		TxID:      txID,
 		ValueText: valueStr, TargetText: valueTargetStr, Source: financeSource(r),
 		Description:     description,
@@ -1657,6 +1663,7 @@ func (h *Handler) APITransactionSave(w http.ResponseWriter, r *http.Request) {
 
 // txSaveInput — данные для создания/обновления транзакции
 type txSaveInput struct {
+	RequestID             string
 	ValueText, TargetText string // exact HTTP decimal input; older numeric clients remain supported
 	Source                string
 	TxID                  int64 // 0 — создать новую
@@ -2259,6 +2266,10 @@ func (h *Handler) APITransactionFormGet(w http.ResponseWriter, r *http.Request) 
 		"Today":        time.Now().Format("2006-01-02"),
 	}
 
+	if transaction == nil {
+		w.Header().Set("Cache-Control", "no-store")
+		data["RequestID"] = rand.Text()
+	}
 	h.renderTemplate(w, "finance_transaction_modal_form.html", data)
 }
 

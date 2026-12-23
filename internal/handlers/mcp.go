@@ -268,7 +268,8 @@ func (h *Handler) mcpSaveTransaction(userID, txID int64, in writeTransactionIn) 
 	}
 	valueTarget := in.AmountTo
 	savedID, err := h.saveTransaction(userID, txSaveInput{
-		TxID: txID, Source: "mcp", ValueText: in.AmountExact, TargetText: in.AmountToExact,
+		RequestID: in.RequestID,
+		TxID:      txID, Source: "mcp", ValueText: in.AmountExact, TargetText: in.AmountToExact,
 		Description:     in.Description,
 		Comment:         in.Comment,
 		PostDate:        postDate,
@@ -333,6 +334,7 @@ type getTransactionOut struct {
 }
 
 type writeTransactionIn struct {
+	RequestID     string   `json:"request_id,omitempty" jsonschema:"ключ создания до 128 символов. Повторите его при сбое связи, для новой покупки используйте другой ключ"`
 	AmountExact   string   `json:"amount_exact,omitempty" jsonschema:"точная десятичная сумма списания; если задана, используется вместо amount"`
 	AmountToExact string   `json:"amount_to_exact,omitempty" jsonschema:"точная десятичная сумма зачисления; если задана, используется вместо amount_to"`
 	Time          *string  `json:"time,omitempty" jsonschema:"время HH:MM или HH:MM:SS без преобразования часового пояса; при создании по умолчанию 00:00:00, при обновлении пропуск сохраняет время"`

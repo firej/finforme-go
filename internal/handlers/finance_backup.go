@@ -693,7 +693,7 @@ func parseBackupTime(value string) (time.Time, error) {
 
 // deleteUserFinanceData удаляет все счета, транзакции и сплиты пользователя
 func deleteUserFinanceData(tx *sql.Tx, userID int64) error {
-	for _, table := range []string{"gnucash_import_ids", "transaction_history", "csv_import_batches", "transaction_checks", "account_reconciliations"} {
+	for _, table := range []string{"gnucash_import_ids", "transaction_history", "csv_import_batches", "transaction_requests", "transaction_checks", "account_reconciliations"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE user_id=?", userID); err != nil {
 			return err
 		}

@@ -19,9 +19,10 @@ func hasFinanceData(q interface {
 		OR EXISTS(SELECT 1 FROM transactions WHERE user_id=?)
 		OR EXISTS(SELECT 1 FROM splits WHERE user_id=?)
 		OR EXISTS(SELECT 1 FROM transaction_history WHERE user_id=?)
+		OR EXISTS(SELECT 1 FROM transaction_requests WHERE user_id=?)
 		OR EXISTS(SELECT 1 FROM csv_import_batches WHERE user_id=?)
 		OR EXISTS(SELECT 1 FROM gnucash_import_ids WHERE user_id=?)`,
-		userID, userID, userID, userID, userID, userID).Scan(&exists)
+		userID, userID, userID, userID, userID, userID, userID).Scan(&exists)
 	return exists, err
 }
 

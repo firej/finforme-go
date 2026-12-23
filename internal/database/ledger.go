@@ -18,6 +18,10 @@ func InitLedgerDB(db *sql.DB, sqlite bool) error {
    action VARCHAR(16) NOT NULL, source VARCHAR(16) NOT NULL, created_at DATETIME NOT NULL,
    before_json MEDIUMTEXT NOT NULL, after_json MEDIUMTEXT NOT NULL, restored_id BIGINT NOT NULL DEFAULT 0,
    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`,
+		`CREATE TABLE IF NOT EXISTS transaction_requests (
+   user_id BIGINT NOT NULL, request_key VARCHAR(64) NOT NULL, payload_hash VARCHAR(64) NOT NULL,
+   transaction_id BIGINT NOT NULL,
+   PRIMARY KEY(user_id,request_key), FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`,
 		`CREATE TABLE IF NOT EXISTS csv_import_batches (
    user_id BIGINT NOT NULL, request_key VARCHAR(64) NOT NULL, payload_hash VARCHAR(64) NOT NULL,
    saved_count INTEGER NOT NULL, created_at DATETIME NOT NULL,

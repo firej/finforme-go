@@ -7,6 +7,8 @@
   {{if .Transaction}}
  <a href="/finance/history?transaction_id={{.Transaction.ID}}" class="btn btn-ghost">История изменений</a>
   <input type="hidden" name="id" value="{{.Transaction.ID}}">
+  {{else}}
+  <input type="hidden" name="request_id" value="{{.RequestID}}">
   {{end}}
   <input type="hidden" name="account_id" value="{{.AccountID}}">
 

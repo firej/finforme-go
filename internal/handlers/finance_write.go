@@ -1,14 +1,17 @@
 package handlers
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/evbogdanov/finforme/internal/amount"
 	"github.com/evbogdanov/finforme/internal/models"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -69,7 +72,24 @@ func requireTransaction(tx *sql.Tx, userID, id int64) error {
 	return nil
 }
 
+// Hash the stored values so equivalent HTTP and MCP amounts and times agree.
+func transactionPayloadHash(in txSaveInput, value, fraction, target, targetFraction int64) string {
+	comment := ""
+	if in.Comment != nil {
+		comment = *in.Comment
+	}
+	payload, _ := json.Marshal([]string{
+		in.PostDate.Format(time.DateTime), in.Description, comment, in.Tags,
+		strconv.FormatInt(in.CreditAccountID, 10), amount.Decimal(value, fraction),
+		strconv.FormatInt(in.DebitAccountID, 10), amount.Decimal(target, targetFraction),
+	})
+	return fmt.Sprintf("%x", sha256.Sum256(payload))
+}
+
 func (h *Handler) saveTransaction(userID int64, in txSaveInput) (int64, error) {
+	if in.RequestID != "" && (in.TxID != 0 || strings.TrimSpace(in.RequestID) == "" || utf8.RuneCountInString(in.RequestID) > 128) {
+		return 0, validationError("request_id допустим только при создании операции и должен содержать от 1 до 128 символов")
+	}
 	if err := validateTransactionComment(in.Comment); err != nil {
 		return 0, err
 	}
@@ -147,6 +167,24 @@ func (h *Handler) saveTransaction(userID int64, in txSaveInput) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	// The user lock serializes lookup and insertion, including concurrent retries.
+	var requestKey, payloadHash string
+	if in.RequestID != "" {
+		requestKey = fmt.Sprintf("%x", sha256.Sum256([]byte(in.RequestID)))
+		payloadHash = transactionPayloadHash(in, valueNum, creditFraction, targetNum, debitFraction)
+		var previousHash string
+		var previousID int64
+		err := tx.QueryRow("SELECT payload_hash,transaction_id FROM transaction_requests WHERE user_id=? AND request_key=?", userID, requestKey).Scan(&previousHash, &previousID)
+		if err == nil {
+			if previousHash != payloadHash {
+				return 0, validationError("Этот request_id уже использован для другой операции")
+			}
+			return previousID, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+	}
 	if id != 0 {
 		if err := requireTransaction(tx, userID, id); err != nil {
 			return 0, err
@@ -186,6 +224,11 @@ func (h *Handler) saveTransaction(userID int64, in txSaveInput) (int64, error) {
 	}
 	if err := recordTransactionHistory(tx, userID, id, action, in.Source, before); err != nil {
 		return 0, err
+	}
+	if requestKey != "" {
+		if _, err := tx.Exec("INSERT INTO transaction_requests(user_id,request_key,payload_hash,transaction_id) VALUES(?,?,?,?)", userID, requestKey, payloadHash, id); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

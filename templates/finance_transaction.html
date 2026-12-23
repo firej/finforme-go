@@ -13,6 +13,8 @@
     <form id="transaction-form" data-existing="{{if .Transaction}}true{{else}}false{{end}}" method="POST" hx-post="{{if .MetadataOnly}}/api/v1/finance/transaction/metadata{{else}}/api/v1/finance/transaction/save{{end}}" hx-target="#result">
       {{if .Transaction}}
       <input type="hidden" name="id" value="{{.Transaction.ID}}">
+  {{else}}
+  <input type="hidden" name="request_id" value="{{.RequestID}}">
       {{end}}
 
       <div class="form-group">
