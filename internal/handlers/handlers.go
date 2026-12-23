@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/evbogdanov/finforme/internal/accounts"
 	"github.com/evbogdanov/finforme/internal/models"
 	"github.com/gorilla/sessions"
 )
@@ -221,11 +222,7 @@ func (h *Handler) pageData(userID int64, activePage string) map[string]interface
 	// Дерево счетов для сайдбара (с балансами)
 	sidebarAccounts, err := h.getAccountsWithBalance(userID)
 	if err == nil && len(sidebarAccounts) > 0 {
-		accountsMap := make(map[int64]*models.Account, len(sidebarAccounts))
-		for _, acc := range sidebarAccounts {
-			accountsMap[acc.ID] = acc
-		}
-		data["AccountTree"] = h.buildAccountTree(sidebarAccounts, accountsMap)
+		data["AccountTree"] = accounts.Tree(sidebarAccounts)
 	}
 
 	return data

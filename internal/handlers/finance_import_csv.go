@@ -506,39 +506,6 @@ func validateCSVCurrency(currency, source string) error {
 	return nil
 }
 
-// getAccountByID - возвращает счёт пользователя по ID
-func (h *Handler) getAccountByID(userID, accountID int64) (*models.Account, error) {
-	return getAccountByIDFrom(h.db, userID, accountID)
-}
-
-func getAccountByIDFrom(q interface {
-	QueryRow(string, ...interface{}) *sql.Row
-}, userID, accountID int64) (*models.Account, error) {
-	var acc models.Account
-	var parentID sql.NullInt64
-	var code, description sql.NullString
-	err := q.QueryRow(`
-		SELECT id, name, account_type, commodity_id, commodity_scu, non_std_scu,
-		       parent_id, code, description, hidden, placeholder
-		FROM accounts WHERE id = ? AND user_id = ?
-	`, accountID, userID).Scan(&acc.ID, &acc.Name, &acc.AccountType,
-		&acc.CommodityID, &acc.CommoditySCU, &acc.NonStdSCU,
-		&parentID, &code, &description, &acc.Hidden, &acc.Placeholder)
-	if err != nil {
-		return nil, err
-	}
-	if parentID.Valid {
-		acc.ParentID = &parentID.Int64
-	}
-	if code.Valid {
-		acc.Code = code.String
-	}
-	if description.Valid {
-		acc.Description = description.String
-	}
-	return &acc, nil
-}
-
 func csvAmountUnits(value float64, fraction int64, exact ...string) (int64, error) {
 	n, err := amount.Float(value, fraction)
 	if len(exact) > 0 && exact[0] != "" {

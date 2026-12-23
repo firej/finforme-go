@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/evbogdanov/finforme/internal/accounts"
 	"github.com/evbogdanov/finforme/internal/amount"
 	"github.com/evbogdanov/finforme/internal/gnucash"
 	"github.com/evbogdanov/finforme/internal/models"
@@ -39,18 +40,13 @@ func (h *Handler) MortgageCalculator(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) FinanceIndex(w http.ResponseWriter, r *http.Request) {
 	userID, _ := h.getUserID(r)
 
-	accounts, err := h.getAccountsWithBalance(userID)
+	list, err := h.getAccountsWithBalance(userID)
 	if err != nil {
 		http.Error(w, "Не удалось загрузить счета", http.StatusInternalServerError)
 		return
 	}
-	accountsMap := make(map[int64]*models.Account, len(accounts))
-	for _, acc := range accounts {
-		accountsMap[acc.ID] = acc
-	}
-
 	// Если нет счетов, показываем welcome страницу
-	if len(accounts) == 0 {
+	if len(list) == 0 {
 		hasData, err := hasFinanceData(h.db, userID)
 		if err != nil {
 			http.Error(w, "Не удалось проверить наличие финансовых данных", http.StatusInternalServerError)
@@ -64,7 +60,7 @@ func (h *Handler) FinanceIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Строим дерево счетов
-	accountTree := h.buildAccountTree(accounts, accountsMap)
+	accountTree := accounts.Tree(list)
 
 	// Получаем валюты
 	commodities, _ := h.getCommodities()
@@ -75,100 +71,6 @@ func (h *Handler) FinanceIndex(w http.ResponseWriter, r *http.Request) {
 	data["Commodities"] = commodities
 
 	h.renderTemplate(w, "finance.html", data)
-}
-
-// buildAccountTree строит древовидную структуру счетов
-func (h *Handler) buildAccountTree(accounts []*models.Account, accountsMap map[int64]*models.Account) []*models.Account {
-	// Находим корневые счета (без родителя или с ROOT типом)
-	rootAccounts := make([]*models.Account, 0)
-
-	for _, acc := range accounts {
-		if acc.ParentID == nil || acc.AccountType == models.AccountTypeRoot {
-			rootAccounts = append(rootAccounts, acc)
-		} else if _, parentExists := accountsMap[*acc.ParentID]; !parentExists {
-			// Родитель не в карте (например ROOT был исключён из списка) — считаем корневым
-			rootAccounts = append(rootAccounts, acc)
-		}
-	}
-
-	// Сортируем корневые счета по ID для стабильности
-	h.sortAccountsByID(rootAccounts)
-
-	// Рекурсивно строим дерево для каждого корневого счета
-	for _, root := range rootAccounts {
-		h.buildAccountChildren(root, accountsMap, []string{}, 0)
-	}
-
-	return rootAccounts
-}
-
-// buildAccountChildren рекурсивно строит дочерние счета и вычисляет TreeLines
-func (h *Handler) buildAccountChildren(parent *models.Account, accountsMap map[int64]*models.Account, parentLines []string, level int) {
-	parent.Childs = make([]*models.Account, 0)
-
-	for _, acc := range accountsMap {
-		if acc.ParentID != nil && *acc.ParentID == parent.ID {
-			parent.Childs = append(parent.Childs, acc)
-		}
-	}
-
-	// Сортируем дочерние счета по ID для стабильности
-	h.sortAccountsByID(parent.Childs)
-
-	// Считаем видимые дочерние счета для определения последнего
-	visibleChilds := make([]*models.Account, 0)
-	for _, child := range parent.Childs {
-		if child.AccountType != models.AccountTypeRoot && child.Hidden == 0 {
-			visibleChilds = append(visibleChilds, child)
-		}
-	}
-
-	// Рекурсивно обрабатываем дочерние счета с вычислением TreeLines
-	visibleIdx := 0
-	for _, child := range parent.Childs {
-		isVisible := child.AccountType != models.AccountTypeRoot && child.Hidden == 0
-		if isVisible {
-			isLast := visibleIdx == len(visibleChilds)-1
-			child.IsLast = isLast
-			child.Level = level
-
-			// Строим TreeLines для этого дочернего элемента
-			child.TreeLines = make([]string, len(parentLines)+1)
-			copy(child.TreeLines, parentLines)
-
-			if isLast {
-				child.TreeLines[len(parentLines)] = "corner" // └
-			} else {
-				child.TreeLines[len(parentLines)] = "tee" // ├
-			}
-
-			// Для дочерних элементов этого узла: если текущий не последний, рисуем вертикальную линию
-			childParentLines := make([]string, len(parentLines)+1)
-			copy(childParentLines, parentLines)
-			if isLast {
-				childParentLines[len(parentLines)] = "blank" // пустое место
-			} else {
-				childParentLines[len(parentLines)] = "pipe" // │
-			}
-
-			h.buildAccountChildren(child, accountsMap, childParentLines, level+1)
-			visibleIdx++
-		} else {
-			// Для скрытых/ROOT счетов тоже строим дерево (на случай если у них есть видимые потомки)
-			h.buildAccountChildren(child, accountsMap, parentLines, level)
-		}
-	}
-}
-
-// sortAccountsByID сортирует счета по ID
-func (h *Handler) sortAccountsByID(accounts []*models.Account) {
-	for i := 0; i < len(accounts)-1; i++ {
-		for j := i + 1; j < len(accounts); j++ {
-			if accounts[i].ID > accounts[j].ID {
-				accounts[i], accounts[j] = accounts[j], accounts[i]
-			}
-		}
-	}
 }
 
 // FinanceAccountView - просмотр транзакций счета
@@ -189,18 +91,7 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 		sortOrder = "desc" // По умолчанию - от новых к старым
 	}
 
-	// Получаем информацию о счете
-	var account models.Account
-	var parentID sql.NullInt64
-	var code, description sql.NullString
-	err = h.db.QueryRow(`
-		SELECT id, name, account_type, commodity_id, commodity_scu, non_std_scu,
-		       parent_id, code, description, hidden, placeholder
-		FROM accounts WHERE id = ? AND user_id = ?
-	`, accountID, userID).Scan(&account.ID, &account.Name, &account.AccountType,
-		&account.CommodityID, &account.CommoditySCU, &account.NonStdSCU,
-		&parentID, &code, &description, &account.Hidden, &account.Placeholder)
-
+	account, err := h.getAccountByID(userID, accountID)
 	if err != nil {
 		fmt.Printf("ERROR loading account %d: %v\n", accountID, err)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -209,16 +100,6 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Не удалось загрузить счёт", http.StatusInternalServerError)
 		}
 		return
-	}
-
-	if parentID.Valid {
-		account.ParentID = &parentID.Int64
-	}
-	if code.Valid {
-		account.Code = code.String
-	}
-	if description.Valid {
-		account.Description = description.String
 	}
 
 	filter, err := parseAccountPageFilter(r.URL.Query())
@@ -232,19 +113,15 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	transactions := page.Transactions
-	accounts, err := h.getAccountsWithBalance(userID)
+	list, err := h.getAccountsWithBalance(userID)
 	if err != nil {
 		http.Error(w, "Не удалось загрузить баланс", http.StatusInternalServerError)
 		return
 	}
-	accountsByID := make(map[int64]*models.Account, len(accounts))
-	for _, a := range accounts {
-		accountsByID[a.ID] = a
-	}
-	h.buildAccountTree(accounts, accountsByID)
-	for _, a := range accounts {
+	accounts.Tree(list)
+	for _, a := range list {
 		if a.ID == accountID {
-			account = *a
+			account = a
 			break
 		}
 	}
@@ -311,26 +188,10 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 
 	data := h.pageData(userID, "transactions")
 	data["Title"] = account.Name
-	data["Account"] = &account
-	var accountPath []*models.Account
-	seenParents := map[int64]bool{account.ID: true}
-	for parentID := account.ParentID; parentID != nil; {
-		parent := accountsByID[*parentID]
-		if parent == nil || seenParents[parent.ID] {
-			break
-		}
-		seenParents[parent.ID] = true
-		if parent.AccountType != models.AccountTypeRoot {
-			accountPath = append(accountPath, parent)
-		}
-		parentID = parent.ParentID
-	}
-	for i, j := 0, len(accountPath)-1; i < j; i, j = i+1, j-1 {
-		accountPath[i], accountPath[j] = accountPath[j], accountPath[i]
-	}
-	data["AccountPath"] = accountPath
+	data["Account"] = account
+	data["AccountPath"] = accounts.Path(list, account)
 	data["Transactions"] = transactions
-	data["Accounts"] = accounts
+	data["Accounts"] = list
 	data["Commodities"] = commodities
 	data["SortOrder"] = sortOrder
 	data["OppositeSortOrder"] = oppositeSortOrder
@@ -354,78 +215,61 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 	h.renderTemplate(w, "finance_transactions.html", data)
 }
 
-// FinanceAccountEdit - создание/редактирование счета
 func (h *Handler) FinanceAccountEdit(w http.ResponseWriter, r *http.Request) {
+	h.accountForm(w, r, mux.Vars(r)["id"], false)
+}
+
+func (h *Handler) APIAccountFormGet(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("account_id")
+	if id == "0" {
+		id = ""
+	}
+	h.accountForm(w, r, id, true)
+}
+
+func (h *Handler) accountForm(w http.ResponseWriter, r *http.Request, raw string, drawer bool) {
 	userID, _ := h.getUserID(r)
-	vars := mux.Vars(r)
-	accountIDStr := vars["id"]
-
-	accounts, err := h.getAccounts(userID)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get accounts: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	commodities, err := h.getCommodities()
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get commodities: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	if accountIDStr == "" {
-		// Создание нового счета
-		data := h.pageData(userID, "finance")
-		data["Title"] = "Новый счет"
-		data["Accounts"] = accountParentChoices(accounts, nil)
-		data["Commodities"] = commodities
-		h.renderTemplate(w, "finance_account.html", data)
-		return
-	}
-
-	// Редактирование существующего счета
-	accountID, err := strconv.ParseInt(accountIDStr, 10, 64)
-	if err != nil {
-		h.NotFound(w, r)
-		return
-	}
-
-	var account models.Account
-	var parentID sql.NullInt64
-	var code, description sql.NullString
-	err = h.db.QueryRow(`
-		SELECT id, name, account_type, commodity_id, commodity_scu, non_std_scu,
-		       parent_id, code, description, hidden, placeholder
-		FROM accounts WHERE id = ? AND user_id = ?
-	`, accountID, userID).Scan(&account.ID, &account.Name, &account.AccountType,
-		&account.CommodityID, &account.CommoditySCU, &account.NonStdSCU,
-		&parentID, &code, &description, &account.Hidden, &account.Placeholder)
-
-	if err != nil {
-		fmt.Printf("ERROR loading account for edit %d: %v\n", accountID, err)
+	var account *models.Account
+	if raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			h.NotFound(w, r)
+			return
+		}
+		account, err = h.getAccountByID(userID, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			h.NotFound(w, r)
-		} else {
-			http.Error(w, "Не удалось загрузить счёт", http.StatusInternalServerError)
+			return
 		}
+		if err != nil {
+			http.Error(w, "Не удалось загрузить счёт", 500)
+			return
+		}
+	}
+	list, err := h.getAccounts(userID)
+	if err != nil {
+		http.Error(w, "Не удалось загрузить счета", 500)
 		return
 	}
-
-	if parentID.Valid {
-		account.ParentID = &parentID.Int64
+	currencies, err := h.getCommodities()
+	if err != nil {
+		http.Error(w, "Не удалось загрузить валюты", 500)
+		return
 	}
-	if code.Valid {
-		account.Code = code.String
+	data := map[string]any{}
+	template := "finance_account_drawer_form.html"
+	if !drawer {
+		template = "finance_account.html"
+		data = h.pageData(userID, "finance")
+		data["Title"] = "Новый счет"
+		if account != nil {
+			data["Title"] = "Редактирование счета"
+		}
 	}
-	if description.Valid {
-		account.Description = description.String
-	}
-
-	data := h.pageData(userID, "finance")
-	data["Title"] = "Редактирование счета"
 	data["Account"] = account
-	data["Accounts"] = accountParentChoices(accounts, &account)
-	data["Commodities"] = commodities
-	h.renderTemplate(w, "finance_account.html", data)
+	data["Accounts"] = accounts.ParentChoices(list, account)
+	data["Commodities"] = currencies
+	h.renderTemplate(w, template, data)
 }
 
 // FinanceTransaction - просмотр/редактирование транзакции
@@ -576,171 +420,20 @@ func (h *Handler) FinanceSettings(w http.ResponseWriter, r *http.Request) {
 
 // Вспомогательные функции
 
-// getAccountsWithBalance загружает счета пользователя вместе с балансом (для сайдбара).
 func (h *Handler) getAccountsWithBalance(userID int64) ([]*models.Account, error) {
-	accounts, err := h.ledger().Accounts(userID, time.Now())
+	list, err := h.ledger().Accounts(userID, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[int64]*models.Account, len(accounts))
-	for _, a := range accounts {
-		byID[a.ID] = a
-	}
-	return h.flattenAccountsHierarchy(accounts, byID), nil
+	return accounts.Flatten(list), nil
 }
 
 func (h *Handler) getAccounts(userID int64) ([]*models.Account, error) {
-	rows, err := h.db.Query(`
-		SELECT id, name, account_type, commodity_id, commodity_scu, non_std_scu,
-		       parent_id, code, description, hidden, placeholder
-		FROM accounts WHERE user_id = ?
-		ORDER BY name
-	`, userID)
-
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	allAccounts := make([]*models.Account, 0)
-	accountsMap := make(map[int64]*models.Account)
-
-	for rows.Next() {
-		var acc models.Account
-		var parentID sql.NullInt64
-		var code, description sql.NullString
-
-		err := rows.Scan(&acc.ID, &acc.Name, &acc.AccountType, &acc.CommodityID,
-			&acc.CommoditySCU, &acc.NonStdSCU, &parentID, &code, &description,
-			&acc.Hidden, &acc.Placeholder)
-
-		if err != nil {
-			fmt.Printf("ERROR scanning account in getAccounts: %v\n", err)
-			continue
-		}
-
-		if parentID.Valid {
-			acc.ParentID = &parentID.Int64
-		}
-		if code.Valid {
-			acc.Code = code.String
-		}
-		if description.Valid {
-			acc.Description = description.String
-		}
-
-		allAccounts = append(allAccounts, &acc)
-		accountsMap[acc.ID] = &acc
-	}
-
-	// Строим дерево и получаем плоский список в правильном порядке
-	result := h.flattenAccountsHierarchy(allAccounts, accountsMap)
-
-	return result, nil
+	return accounts.List(h.db, userID)
 }
 
-// flattenAccountsHierarchy возвращает плоский список счетов с правильной иерархией
-func (h *Handler) flattenAccountsHierarchy(accounts []*models.Account, accountsMap map[int64]*models.Account) []*models.Account {
-	// Находим счета верхнего уровня (дочерние ROOT или без родителя, исключая сам ROOT)
-	topLevelAccounts := make([]*models.Account, 0)
-	for _, acc := range accounts {
-		// Пропускаем ROOT счет
-		if acc.AccountType == models.AccountTypeRoot {
-			continue
-		}
-		// В старых объединённых книгах может быть несколько ROOT.
-		if acc.ParentID != nil {
-			parent := accountsMap[*acc.ParentID]
-			if parent == nil || parent.AccountType != models.AccountTypeRoot {
-				continue
-			}
-		}
-		topLevelAccounts = append(topLevelAccounts, acc)
-	}
-
-	// Сортируем счета верхнего уровня по имени
-	h.sortAccountsByName(topLevelAccounts)
-
-	// Рекурсивно добавляем счета в плоский список
-	result := make([]*models.Account, 0, len(accounts))
-	var addAccountWithChildren func(acc *models.Account, level int)
-	addAccountWithChildren = func(acc *models.Account, level int) {
-		// Пропускаем ROOT счета
-		if acc.AccountType == models.AccountTypeRoot {
-			return
-		}
-
-		acc.Level = level
-		// Создаем отступы с помощью неразрывных пробелов (4 пробела на уровень)
-		indent := strings.Repeat("    ", level)
-		acc.DisplayName = indent + acc.Name
-		result = append(result, acc)
-
-		// Находим дочерние счета
-		children := make([]*models.Account, 0)
-		for _, child := range accounts {
-			if child.ParentID != nil && *child.ParentID == acc.ID && child.AccountType != models.AccountTypeRoot {
-				children = append(children, child)
-			}
-		}
-
-		// Сортируем дочерние счета по имени
-		h.sortAccountsByName(children)
-
-		// Рекурсивно добавляем дочерние счета
-		for _, child := range children {
-			addAccountWithChildren(child, level+1)
-		}
-	}
-
-	for _, topLevel := range topLevelAccounts {
-		addAccountWithChildren(topLevel, 0)
-	}
-
-	return result
-}
-
-// sortAccountsByName сортирует счета по имени
-func (h *Handler) sortAccountsByName(accounts []*models.Account) {
-	for i := 0; i < len(accounts)-1; i++ {
-		for j := i + 1; j < len(accounts); j++ {
-			if accounts[i].Name > accounts[j].Name {
-				accounts[i], accounts[j] = accounts[j], accounts[i]
-			}
-		}
-	}
-}
-
-// validateParentAccount проверяет, что родительский счёт принадлежит пользователю
-// и не создаёт цикл (родитель не является самим счётом или его потомком).
-// accountID = 0 при создании нового счёта.
-func validateParentAccount(q interface {
-	QueryRow(string, ...interface{}) *sql.Row
-}, userID, accountID, parentID int64) error {
-	current := parentID
-	seen := make(map[int64]bool)
-	for current != 0 {
-		if seen[current] {
-			return fmt.Errorf("в иерархии родительского счёта обнаружен цикл")
-		}
-		seen[current] = true
-		if current == accountID {
-			return fmt.Errorf("родительский счёт не может быть самим счётом или его потомком")
-		}
-		var next sql.NullInt64
-		err := q.QueryRow(
-			`SELECT parent_id FROM accounts WHERE id = ? AND user_id = ?`,
-			current, userID,
-		).Scan(&next)
-		if err != nil {
-			return fmt.Errorf("родительский счёт не найден")
-		}
-		if !next.Valid {
-			return nil
-		}
-		current = next.Int64
-	}
-	return nil
+func (h *Handler) getAccountByID(userID, id int64) (*models.Account, error) {
+	return accounts.Get(h.db, userID, id)
 }
 
 func (h *Handler) getCommodities() ([]*models.Commodity, error) {
@@ -967,231 +660,53 @@ func (h *Handler) APIAccountsGet(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) APIAccountSave(w http.ResponseWriter, r *http.Request) {
 	userID, _ := h.getUserID(r)
 
-	// Парсим форму
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid form data", http.StatusBadRequest)
+		writeFinanceError(w, validationError("Некорректная форма"))
 		return
 	}
-
-	// Получаем данные из формы
-	idStr := r.FormValue("id")
-	name := r.FormValue("account_name")
-	description := r.FormValue("account_description")
-	accountType := r.FormValue("account_type")
-	commodityIDStr := r.FormValue("commodity_id")
-	parentIDStr := r.FormValue("account_parent")
-	hidden := 0
-	if r.FormValue("hidden") == "1" {
-		hidden = 1
+	var id, parent int64
+	var err error
+	if raw := r.FormValue("id"); raw != "" {
+		id, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			writeFinanceError(w, validationError("Некорректный ID счёта"))
+			return
+		}
 	}
-	placeholder := 0
-	if r.FormValue("placeholder") == "1" {
-		placeholder = 1
-	}
-
-	if name == "" || accountType == "" || commodityIDStr == "" {
-		http.Error(w, "Missing required fields", http.StatusBadRequest)
-		return
-	}
-
-	if strings.EqualFold(strings.TrimSpace(accountType), models.AccountTypeRoot) {
-		writeFinanceError(w, validationError("Нельзя назначить системный тип ROOT"))
-		return
-	}
-
-	commodityID, err := strconv.ParseInt(commodityIDStr, 10, 64)
-	if err != nil {
-		http.Error(w, "Invalid commodity ID", http.StatusBadRequest)
-		return
-	}
-
-	var parentID sql.NullInt64
-	if parentIDStr != "" {
-		pid, err := strconv.ParseInt(parentIDStr, 10, 64)
-		if err != nil || pid <= 0 {
+	if raw := r.FormValue("account_parent"); raw != "" {
+		parent, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || parent < 0 {
 			writeFinanceError(w, validationError("Некорректный родительский счёт"))
 			return
 		}
-		parentID = sql.NullInt64{Int64: pid, Valid: true}
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-
-	tx, err := h.beginFinanceWrite(userID)
+	currency, err := strconv.ParseInt(r.FormValue("commodity_id"), 10, 64)
+	if err != nil {
+		writeFinanceError(w, validationError("Некорректный ID валюты"))
+		return
+	}
+	name, kind, description := r.FormValue("account_name"), r.FormValue("account_type"), r.FormValue("account_description")
+	hidden, placeholder := r.FormValue("hidden") == "1", r.FormValue("placeholder") == "1"
+	id, err = accounts.Save(h.db, userID, id, accounts.Change{
+		Name: &name, AccountType: &kind, Description: &description, CommodityID: &currency,
+		ParentID: &parent, Hidden: &hidden, Placeholder: &placeholder,
+	})
 	if err != nil {
 		writeFinanceError(w, err)
 		return
 	}
-	defer tx.Rollback()
-
-	// Проверяем родителя: принадлежность пользователю и отсутствие циклов
-	if parentID.Valid {
-		var selfID int64
-		if idStr != "" {
-			selfID, _ = strconv.ParseInt(idStr, 10, 64)
-		}
-		if err := validateParentAccount(tx, userID, selfID, parentID.Int64); err != nil {
-			writeFinanceError(w, validationError(err.Error()))
-			return
-		}
-	}
-
-	if idStr == "" {
-		// Создание нового счета
-		result, err := tx.Exec(`
-			INSERT INTO accounts (user_id, name, account_type, commodity_id, commodity_scu,
-			                      non_std_scu, parent_id, description, hidden, placeholder)
-			VALUES (?, ?, ?, ?, 100, 0, ?, ?, ?, ?)
-		`, userID, name, accountType, commodityID, parentID, description, hidden, placeholder)
-
-		if err != nil {
-			fmt.Printf("ERROR creating account: %v\n", err)
-			writeFinanceError(w, err)
-			return
-		}
-
-		accountID, _ := result.LastInsertId()
-		if err := tx.Commit(); err != nil {
-			writeFinanceError(w, err)
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"result": "ok",
-			"id":     accountID,
-		})
-	} else {
-		// Обновление существующего счета
-		accountID, err := strconv.ParseInt(idStr, 10, 64)
-		if err != nil {
-			http.Error(w, "Invalid account ID", http.StatusBadRequest)
-			return
-		}
-
-		var oldCurrency int64
-		var oldPlaceholder int
-		var oldType string
-		if err := tx.QueryRow(`SELECT commodity_id, placeholder, account_type FROM accounts WHERE id = ? AND user_id = ?`, accountID, userID).Scan(&oldCurrency, &oldPlaceholder, &oldType); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeFinanceError(w, validationError("Счёт не найден"))
-			} else {
-				writeFinanceError(w, err)
-			}
-			return
-		}
-		if oldType == models.AccountTypeRoot {
-			writeFinanceError(w, validationError("Системный ROOT нельзя изменять"))
-			return
-		}
-		if oldCurrency != commodityID {
-			var used int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM splits WHERE account_id = ?`, accountID).Scan(&used); err != nil {
-				writeFinanceError(w, err)
-				return
-			}
-			if used != 0 {
-				writeFinanceError(w, validationError("Нельзя менять валюту счёта с операциями. Создайте отдельный счёт в нужной валюте."))
-				return
-			}
-		}
-		// Защита от противоречивых состояний placeholder
-		if placeholder == 1 {
-			var splits int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM splits WHERE account_id = ? AND user_id = ?`,
-				accountID, userID).Scan(&splits); err != nil {
-				writeFinanceError(w, err)
-				return
-			}
-			if splits > 0 {
-				w.WriteHeader(http.StatusBadRequest)
-				json.NewEncoder(w).Encode(map[string]string{
-					"error": "Нельзя сделать счёт контейнерным: к нему уже привязаны транзакции",
-				})
-				return
-			}
-		} else if oldPlaceholder == 1 {
-			var kids int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM accounts WHERE parent_id = ? AND user_id = ?`,
-				accountID, userID).Scan(&kids); err != nil {
-				writeFinanceError(w, err)
-				return
-			}
-			if kids > 0 {
-				w.WriteHeader(http.StatusBadRequest)
-				json.NewEncoder(w).Encode(map[string]string{
-					"error": "Нельзя убрать признак контейнера: у счёта есть дочерние счета",
-				})
-				return
-			}
-		}
-
-		_, err = tx.Exec(`
-			UPDATE accounts
-			SET name = ?, account_type = ?, commodity_id = ?, parent_id = ?, description = ?,
-			    hidden = ?, placeholder = ?
-			WHERE id = ? AND user_id = ?
-		`, name, accountType, commodityID, parentID, description, hidden, placeholder, accountID, userID)
-
-		if err != nil {
-			fmt.Printf("ERROR updating account: %v\n", err)
-			writeFinanceError(w, err)
-			return
-		}
-
-		if err := tx.Commit(); err != nil {
-			writeFinanceError(w, err)
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"result": "ok",
-			"id":     accountID,
-		})
-	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"result": "ok", "id": id})
 }
 
 func (h *Handler) APIAccountDelete(w http.ResponseWriter, r *http.Request) {
 	userID, _ := h.getUserID(r)
-	accountID, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
-	if err != nil || accountID <= 0 {
+	id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	if err != nil {
 		writeFinanceError(w, validationError("Некорректный ID счёта"))
 		return
 	}
-	tx, err := h.beginFinanceWrite(userID)
-	if err != nil {
-		writeFinanceError(w, err)
-		return
-	}
-	defer tx.Rollback()
-	var id int64
-	if err := tx.QueryRow(`SELECT id FROM accounts WHERE id = ? AND user_id = ?`, accountID, userID).Scan(&id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeFinanceError(w, validationError("Счёт не найден"))
-		} else {
-			writeFinanceError(w, err)
-		}
-		return
-	}
-	var splits, kids int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM splits WHERE account_id = ?`, accountID).Scan(&splits); err != nil {
-		writeFinanceError(w, err)
-		return
-	}
-	if splits != 0 {
-		writeFinanceError(w, validationError("Нельзя удалить счёт с операциями. Скройте его в настройках счёта."))
-		return
-	}
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM accounts WHERE parent_id = ?`, accountID).Scan(&kids); err != nil {
-		writeFinanceError(w, err)
-		return
-	}
-	if kids != 0 {
-		writeFinanceError(w, validationError("Сначала удалите или перенесите дочерние счета"))
-		return
-	}
-	if _, err := tx.Exec(`DELETE FROM accounts WHERE id = ? AND user_id = ?`, accountID, userID); err != nil {
-		writeFinanceError(w, err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
+	if err := accounts.Delete(h.db, userID, id); err != nil {
 		writeFinanceError(w, err)
 		return
 	}
@@ -2076,67 +1591,6 @@ func (h *Handler) APITransactionTableGet(w http.ResponseWriter, r *http.Request)
 	h.renderTemplate(w, "finance_transactions_tbody.html", data)
 }
 
-// APIAccountFormGet - возвращает HTML-фрагмент формы для drawer-а редактирования/создания счёта
-func (h *Handler) APIAccountFormGet(w http.ResponseWriter, r *http.Request) {
-	userID, _ := h.getUserID(r)
-
-	accountIDStr := r.URL.Query().Get("account_id")
-
-	var account *models.Account
-
-	if accountIDStr != "" && accountIDStr != "0" {
-		accountID, err := strconv.ParseInt(accountIDStr, 10, 64)
-		if err != nil || accountID <= 0 {
-			h.NotFound(w, r)
-			return
-		}
-		if err == nil {
-			var acc models.Account
-			var parentID sql.NullInt64
-			var code, description sql.NullString
-			err = h.db.QueryRow(`
-				SELECT id, name, account_type, commodity_id, commodity_scu, non_std_scu,
-				       parent_id, code, description, hidden, placeholder
-				FROM accounts WHERE id = ? AND user_id = ?
-			`, accountID, userID).Scan(&acc.ID, &acc.Name, &acc.AccountType,
-				&acc.CommodityID, &acc.CommoditySCU, &acc.NonStdSCU,
-				&parentID, &code, &description, &acc.Hidden, &acc.Placeholder)
-
-			if err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					h.NotFound(w, r)
-				} else {
-					http.Error(w, "Не удалось загрузить счёт", http.StatusInternalServerError)
-				}
-				return
-			}
-			if err == nil {
-				if parentID.Valid {
-					acc.ParentID = &parentID.Int64
-				}
-				if code.Valid {
-					acc.Code = code.String
-				}
-				if description.Valid {
-					acc.Description = description.String
-				}
-				account = &acc
-			}
-		}
-	}
-
-	accounts, _ := h.getAccounts(userID)
-	commodities, _ := h.getCommodities()
-
-	data := map[string]interface{}{
-		"Account":     account,
-		"Accounts":    accountParentChoices(accounts, account),
-		"Commodities": commodities,
-	}
-
-	h.renderTemplate(w, "finance_account_drawer_form.html", data)
-}
-
 // hasTransactionTag matches a complete comma-separated tag, not a substring.
 func hasTransactionTag(tags, wanted string) bool {
 	if wanted == "" {
@@ -2148,34 +1602,4 @@ func hasTransactionTag(tags, wanted string) bool {
 		}
 	}
 	return false
-}
-
-// accountParentChoices excludes the edited account and its entire subtree.
-func accountParentChoices(accounts []*models.Account, account *models.Account) []*models.Account {
-	children := make(map[int64][]int64)
-	for _, candidate := range accounts {
-		if candidate.ParentID != nil {
-			children[*candidate.ParentID] = append(children[*candidate.ParentID], candidate.ID)
-		}
-	}
-	excluded := make(map[int64]bool)
-	if account != nil {
-		pending := []int64{account.ID}
-		for len(pending) > 0 {
-			id := pending[len(pending)-1]
-			pending = pending[:len(pending)-1]
-			if excluded[id] {
-				continue
-			}
-			excluded[id] = true
-			pending = append(pending, children[id]...)
-		}
-	}
-	result := make([]*models.Account, 0, len(accounts))
-	for _, candidate := range accounts {
-		if candidate.AccountType != models.AccountTypeRoot && !excluded[candidate.ID] {
-			result = append(result, candidate)
-		}
-	}
-	return result
 }

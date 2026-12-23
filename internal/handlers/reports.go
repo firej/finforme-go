@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/evbogdanov/finforme/internal/accounts"
 	"github.com/evbogdanov/finforme/internal/ledger"
 	"github.com/evbogdanov/finforme/internal/models"
 )
@@ -120,22 +121,20 @@ type AccountBalance struct {
 // accountsWithBalances возвращает счета пользователя с балансами и валютой.
 // Используется MCP-инструментом list_accounts.
 func (h *Handler) accountsWithBalances(userID int64) ([]AccountBalance, error) {
-	accounts, err := h.getAccountsWithBalance(userID)
+	list, err := h.getAccountsWithBalance(userID)
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[int64]*models.Account, len(accounts))
-	for _, a := range accounts {
+	for _, a := range list {
 		// Preserve the existing MCP list_accounts convention, including for
 		// mixed-type subtrees. These objects belong only to this response.
 		if a.IsNegativeBalance() {
 			a.Balance = -a.Balance
 		}
-		byID[a.ID] = a
 	}
-	h.buildAccountTree(accounts, byID)
-	result := make([]AccountBalance, 0, len(accounts))
-	for _, a := range accounts {
+	accounts.Tree(list)
+	result := make([]AccountBalance, 0, len(list))
+	for _, a := range list {
 		result = append(result, AccountBalance{ID: a.ID, ParentID: a.ParentID, CommodityID: a.CommodityID, Name: a.Name, AccountType: a.AccountType, Currency: a.Currency,
 			Balance: a.Balance, Placeholder: a.Placeholder == 1, Hidden: a.Hidden == 1, Balances: a.GetBalances()})
 	}

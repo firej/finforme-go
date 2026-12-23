@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/evbogdanov/finforme/internal/accounts"
 	"github.com/gorilla/mux"
 )
 
@@ -104,16 +105,16 @@ func TestFinanceDeepParentValidation(t *testing.T) {
 		}
 		parent = id
 	}
-	if err := validateParentAccount(h.db, 2, 1, parent); err != nil {
+	if err := accounts.ValidateParent(h.db, 2, 1, parent); err != nil {
 		t.Fatalf("deep valid hierarchy rejected: %v", err)
 	}
-	if err := validateParentAccount(h.db, 2, 6, parent); err == nil {
+	if err := accounts.ValidateParent(h.db, 2, 6, parent); err == nil {
 		t.Fatal("deep cycle accepted")
 	}
 	if _, err := h.db.Exec(`UPDATE accounts SET parent_id=204 WHERE id=100`); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateParentAccount(h.db, 2, 1, parent); err == nil {
+	if err := accounts.ValidateParent(h.db, 2, 1, parent); err == nil {
 		t.Fatal("existing cycle accepted")
 	}
 }
