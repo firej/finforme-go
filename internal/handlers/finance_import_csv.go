@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/evbogdanov/finforme/internal/amount"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/evbogdanov/finforme/internal/amount"
 	"github.com/evbogdanov/finforme/internal/models"
 )
 
@@ -37,6 +38,7 @@ type csvImportRow struct {
 	Date        string  `json:"date"`   // YYYY-MM-DD
 	Amount      float64 `json:"amount"` // знаковая сумма со стороны source_account
 	Description string  `json:"description"`
+	Account     string  `json:"account,omitempty"`
 	OtherID     int64   `json:"other_account_id,omitempty"`
 }
 
@@ -48,17 +50,20 @@ type csvImportPreviewReq struct {
 
 // csvImportPreviewItem - результат превью одной строки
 type csvImportPreviewItem struct {
-	AmountExact      string  `json:"amount_exact,omitempty"`
-	Currency         string  `json:"currency,omitempty"`
-	Index            int     `json:"index"`
-	Date             string  `json:"date"`
-	Amount           float64 `json:"amount"`
-	Description      string  `json:"description"`
-	OtherAccountID   int64   `json:"other_account_id"`
-	OtherAccountName string  `json:"other_account_name"`
-	IsDuplicate      bool    `json:"is_duplicate"`
-	ExistingTxID     int64   `json:"existing_tx_id,omitempty"`
-	Error            string  `json:"error,omitempty"`
+	AmountExact       string  `json:"amount_exact,omitempty"`
+	Currency          string  `json:"currency,omitempty"`
+	Index             int     `json:"index"`
+	Date              string  `json:"date"`
+	Amount            float64 `json:"amount"`
+	Description       string  `json:"description"`
+	OtherAccountID    int64   `json:"other_account_id"`
+	AccountIssue      string  `json:"account_issue,omitempty"`
+	OtherAccountName  string  `json:"other_account_name"`
+	UseImbalance      bool    `json:"use_imbalance,omitempty"`
+	PossibleDuplicate bool    `json:"possible_duplicate,omitempty"`
+	IsDuplicate       bool    `json:"is_duplicate"`
+	ExistingTxID      int64   `json:"existing_tx_id,omitempty"`
+	Error             string  `json:"error,omitempty"`
 }
 
 // APIImportCSVPreview - получает строки от клиента, возвращает превью с матчингом
@@ -78,41 +83,19 @@ func (h *Handler) APIImportCSVPreview(w http.ResponseWriter, r *http.Request) {
 		writeFinanceError(w, validationError("Не более 10000 строк за один импорт"))
 		return
 	}
-	// Проверяем, что source account принадлежит пользователю и не контейнерный
-	srcAcc, err := h.getAccountByID(userID, req.SourceAccountID)
+	book, err := loadCSVAccounts(h.db, userID, req.SourceAccountID)
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Исходный счёт не найден"})
-		return
-	}
-	if srcAcc.Placeholder == 1 {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Исходный счёт — контейнерный, выберите конечный счёт"})
-		return
-	}
-
-	var sourceCurrency string
-	var sourceFraction int64
-	if err := h.db.QueryRow(`SELECT mnemonic,fraction FROM commodities WHERE id=?`, srcAcc.CommodityID).Scan(&sourceCurrency, &sourceFraction); err != nil {
 		writeFinanceError(w, err)
 		return
 	}
-	// Получаем/создаём счёт «Дисбаланс»
-	imbID, imbName, err := h.getOrCreateImbalanceAccount(userID, srcAcc.CommodityID)
+	srcAcc := book.source
+	history, err := h.csvHistory(r.Context(), userID, srcAcc.ID, req.Rows)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Не удалось создать счёт Дисбаланс: " + err.Error()})
+		writeFinanceError(w, err)
 		return
 	}
 
-	// Загружаем имена всех счетов один раз для отображения
-	accountsByID, err := h.getAccountsMap(userID)
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-		return
-	}
-
+	accountIDs, paths := book.accountIndex()
 	items := make([]csvImportPreviewItem, 0, len(req.Rows))
 	for i, row := range req.Rows {
 		item := csvImportPreviewItem{
@@ -131,50 +114,59 @@ func (h *Handler) APIImportCSVPreview(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Проверка на дубликат на исходном счёте: та же дата + та же сумма
-		valueNum, err := csvAmountUnits(row.Amount, sourceFraction, row.AmountExact)
+		valueNum, err := csvAmountUnits(row.Amount, srcAcc.Fraction, row.AmountExact)
 		if err != nil {
 			item.Error = err.Error()
 			items = append(items, item)
 			continue
 		}
-		if err := validateCSVCurrency(row.Currency, sourceCurrency); err != nil {
+		if err := validateCSVCurrency(row.Currency, srcAcc.Currency); err != nil {
 			item.Error = err.Error()
 			items = append(items, item)
 			continue
 		}
-		item.AmountExact = amount.Decimal(valueNum, sourceFraction)
-		item.Amount = float64(valueNum) / float64(sourceFraction)
-		dupTxID := h.findDuplicateAmount(userID, req.SourceAccountID, row.Date, valueNum, sourceFraction)
-		if dupTxID > 0 {
-			item.IsDuplicate = true
-			item.ExistingTxID = dupTxID
+		item.AmountExact = amount.Decimal(valueNum, srcAcc.Fraction)
+		item.Amount = float64(valueNum) / float64(srcAcc.Fraction)
+		otherID := row.OtherID
+		if name := strings.TrimSpace(row.Account); otherID == 0 && name != "" {
+			id, found := accountIDs[csvAccountKey(name)]
+			if !found {
+				item.AccountIssue = fmt.Sprintf("Счёт «%s» не найден в валюте выписки", name)
+			} else if id == 0 {
+				item.AccountIssue = fmt.Sprintf("Несколько счетов «%s»", name)
+			}
+			if item.AccountIssue != "" {
+				// A movement can still be a possible duplicate. Do not consume an exact match.
+				history.match(&item, valueNum, srcAcc.Fraction)
+				items = append(items, item)
+				continue
+			}
+			otherID = id
 		}
-
-		// Подбор «второго» счёта
-		otherID := int64(0)
-		if row.OtherID > 0 {
-			otherID = row.OtherID
-		} else {
-			otherID = h.guessOtherAccount(userID, req.SourceAccountID, item.Description, row.Amount)
-		}
-		if row.OtherID == 0 {
-			acc, ok := accountsByID[otherID]
-			if !ok || acc.CommodityID != srcAcc.CommodityID || acc.Placeholder != 0 || acc.ID == req.SourceAccountID {
-				otherID = imbID
+		if otherID == 0 {
+			otherID = history.suggestions[item.Description]
+			other, ok := book.accounts[otherID]
+			if !ok || other.CommodityID != srcAcc.CommodityID || other.Placeholder != 0 || other.ID == srcAcc.ID {
+				otherID = book.imbalance.ID
 			}
 		}
 		item.OtherAccountID = otherID
-		if acc, ok := accountsByID[otherID]; ok {
-			item.OtherAccountName = acc.Name
-			if acc.CommodityID != srcAcc.CommodityID {
+		if otherID == 0 {
+			item.UseImbalance = true
+			item.OtherAccountName = book.imbalance.Name
+		} else if other, ok := book.accounts[otherID]; !ok {
+			item.Error = "Второй счёт не найден"
+		} else {
+			item.OtherAccountName = other.Name
+			if other.CommodityID != srcAcc.CommodityID {
 				item.Error = "В CSV второй счёт должен быть в валюте исходного счёта"
 			}
-			if acc.Placeholder != 0 || acc.ID == req.SourceAccountID {
+			if other.Placeholder != 0 || otherID == srcAcc.ID {
 				item.Error = "Выберите другой конечный счёт"
 			}
-		} else {
-			item.Error = "Второй счёт не найден"
+		}
+		if item.Error == "" {
+			history.match(&item, valueNum, srcAcc.Fraction)
 		}
 
 		items = append(items, item)
@@ -182,12 +174,13 @@ func (h *Handler) APIImportCSVPreview(w http.ResponseWriter, r *http.Request) {
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"items":                items,
-		"imbalance_account_id": imbID,
-		"imbalance_account_nm": imbName,
+		"account_paths":        paths,
+		"imbalance_account_id": book.imbalance.ID,
+		"imbalance_account_nm": book.imbalance.Name,
 		"source_account_id":    req.SourceAccountID,
 		"source_account_name":  srcAcc.Name,
 		"source_commodity_id":  srcAcc.CommodityID,
-		"source_currency":      sourceCurrency,
+		"source_currency":      srcAcc.Currency,
 	})
 }
 
@@ -205,6 +198,7 @@ type csvImportSaveItem struct {
 	Amount         float64 `json:"amount"`
 	Description    string  `json:"description"`
 	OtherAccountID int64   `json:"other_account_id"`
+	UseImbalance   bool    `json:"use_imbalance,omitempty"`
 }
 
 // APIImportCSVSave - сохраняет импортированные транзакции
@@ -258,31 +252,19 @@ func (h *Handler) APIImportCSVSave(w http.ResponseWriter, r *http.Request) {
 		writeFinanceError(w, err)
 		return
 	}
-	// Проверяем источник
-	srcAcc, err := getAccountByIDFrom(tx, userID, req.SourceAccountID)
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Исходный счёт не найден"})
-		return
-	}
-	if srcAcc.Placeholder == 1 {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Исходный счёт — контейнерный"})
-		return
-	}
-
 	if len(req.Items) == 0 {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Нет строк для импорта"})
 		return
 	}
 
-	var sourceCurrency string
-	var sourceFraction int64
-	if err := tx.QueryRow(`SELECT mnemonic,fraction FROM commodities WHERE id=?`, srcAcc.CommodityID).Scan(&sourceCurrency, &sourceFraction); err != nil {
+	// Recheck ownership, currency and the fallback account under the user lock.
+	book, err := loadCSVAccounts(tx, userID, req.SourceAccountID)
+	if err != nil {
 		writeFinanceError(w, err)
 		return
 	}
+	srcAcc := book.source
 	saved := 0
 	for i, it := range req.Items {
 		postDate, err := time.Parse("2006-01-02", it.Date)
@@ -291,16 +273,22 @@ func (h *Handler) APIImportCSVSave(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Строка %d: неверная дата", i+1)})
 			return
 		}
-		if it.OtherAccountID == 0 || it.OtherAccountID == req.SourceAccountID {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Строка %d: не выбран второй счёт", i+1)})
-			return
+		if it.UseImbalance {
+			if it.OtherAccountID != 0 {
+				writeFinanceError(w, validationError(fmt.Sprintf("Строка %d: выберите только один второй счёт", i+1)))
+				return
+			}
+			if book.imbalance.ID == 0 {
+				if err := book.createImbalance(tx, userID); err != nil {
+					writeFinanceError(w, err)
+					return
+				}
+			}
+			it.OtherAccountID = book.imbalance.ID
 		}
-		// Проверяем, что other принадлежит юзеру и не контейнерный
-		otherAcc, err := getAccountByIDFrom(tx, userID, it.OtherAccountID)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Строка %d: счёт-контрагент не найден", i+1)})
+		otherAcc, ok := book.accounts[it.OtherAccountID]
+		if !ok || it.OtherAccountID == req.SourceAccountID {
+			writeFinanceError(w, validationError(fmt.Sprintf("Строка %d: выберите другой счёт", i+1)))
 			return
 		}
 		if otherAcc.Placeholder == 1 {
@@ -313,11 +301,11 @@ func (h *Handler) APIImportCSVSave(w http.ResponseWriter, r *http.Request) {
 			writeFinanceError(w, validationError(fmt.Sprintf("Строка %d: второй счёт должен быть в валюте исходного счёта", i+1)))
 			return
 		}
-		if err := validateCSVCurrency(it.Currency, sourceCurrency); err != nil {
+		if err := validateCSVCurrency(it.Currency, srcAcc.Currency); err != nil {
 			writeFinanceError(w, validationError(fmt.Sprintf("Строка %d: %s", i+1, err)))
 			return
 		}
-		valueNum, err := csvAmountUnits(it.Amount, sourceFraction, it.AmountExact)
+		valueNum, err := csvAmountUnits(it.Amount, srcAcc.Fraction, it.AmountExact)
 		if err != nil {
 			writeFinanceError(w, validationError(fmt.Sprintf("Строка %d: %s", i+1, err)))
 			return
@@ -342,7 +330,7 @@ func (h *Handler) APIImportCSVSave(w http.ResponseWriter, r *http.Request) {
 		_, err = tx.Exec(`
 			INSERT INTO splits (user_id, tx_id, account_id, value_num, value_denom)
 			VALUES (?, ?, ?, ?, ?)
-		`, userID, txID, req.SourceAccountID, valueNum, sourceFraction)
+		`, userID, txID, req.SourceAccountID, valueNum, srcAcc.Fraction)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -353,7 +341,7 @@ func (h *Handler) APIImportCSVSave(w http.ResponseWriter, r *http.Request) {
 		_, err = tx.Exec(`
 			INSERT INTO splits (user_id, tx_id, account_id, value_num, value_denom)
 			VALUES (?, ?, ?, ?, ?)
-		`, userID, txID, it.OtherAccountID, -valueNum, sourceFraction)
+		`, userID, txID, it.OtherAccountID, -valueNum, srcAcc.Fraction)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -382,84 +370,120 @@ func (h *Handler) APIImportCSVSave(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// findDuplicateTransaction - ищет существующую транзакцию с такой же датой и суммой
-// на указанном счёте (для пользователя). Возвращает 0, если не найдено.
-func (h *Handler) findDuplicateTransaction(userID, accountID int64, date string, valueNum int64) int64 {
-	return h.findDuplicateAmount(userID, accountID, date, valueNum, 100)
-}
-func (h *Handler) findDuplicateAmount(userID, accountID int64, date string, valueNum, denom int64) int64 {
-	var txID int64
-	err := h.db.QueryRow(`
-		SELECT t.id FROM transactions t
-		JOIN splits s ON s.tx_id = t.id AND s.user_id = t.user_id
-		WHERE t.user_id = ?
-		  AND DATE(t.post_date) = ?
-		  AND s.account_id = ?
-		  AND CAST(s.value_num AS DECIMAL(65,0)) * ? = CAST(? AS DECIMAL(65,0)) * s.value_denom
-		LIMIT 1
-	`, userID, date, accountID, denom, valueNum).Scan(&txID)
-	if err != nil {
-		return 0
-	}
-	return txID
+type csvAccount struct {
+	ID, CommodityID, Fraction, ParentID int64
+	Placeholder                         int
+	Name, Currency                      string
 }
 
-// guessOtherAccount - пытается угадать «второй» счёт по предыдущим транзакциям
-// с похожим описанием на этом же исходном счёте.
-func (h *Handler) guessOtherAccount(userID, sourceAccountID int64, description string, amount float64) int64 {
-	if description == "" {
-		return 0
-	}
-	// Ищем последнюю транзакцию на этом счёте с таким же описанием
-	var otherID int64
-	err := h.db.QueryRow(`
-		SELECT s2.account_id
-		FROM transactions t
-		JOIN splits s1 ON s1.tx_id = t.id AND s1.account_id = ?
-		JOIN splits s2 ON s2.tx_id = t.id AND s2.account_id != s1.account_id
-		WHERE t.user_id = ? AND t.description = ?
-		ORDER BY t.post_date DESC, t.id DESC
-		LIMIT 1
-	`, sourceAccountID, userID, description).Scan(&otherID)
-	if err != nil {
-		return 0
-	}
-	return otherID
+type csvAccounts struct {
+	source, imbalance csvAccount
+	accounts          map[int64]csvAccount
 }
 
-// getOrCreateImbalanceAccount - находит или создаёт счёт «Дисбаланс»
-// для размещения транзакций, у которых не определён второй счёт.
-func (h *Handler) getOrCreateImbalanceAccount(userID, commodityID int64) (int64, string, error) {
-	tx, err := h.beginFinanceWrite(userID)
+func csvAccountKey(name string) string {
+	parts := strings.Split(strings.ToLower(name), ":")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return strings.Join(parts, ":")
+}
+
+// Index eligible names and paths once per preview. Zero marks an ambiguous key.
+func (book csvAccounts) accountIndex() (map[string]int64, map[int64]string) {
+	ids := make(map[string]int64)
+	paths := make(map[int64]string)
+	for id, a := range book.accounts {
+		if id == book.source.ID || a.Placeholder != 0 || a.CommodityID != book.source.CommodityID {
+			continue
+		}
+		parts := []string{a.Name}
+		for parent, ok := book.accounts[a.ParentID]; ok; parent, ok = book.accounts[parent.ParentID] {
+			if len(parts) >= len(book.accounts) {
+				// Malformed hierarchy with a parent cycle.
+				parts = nil
+				break
+			}
+			parts = append(parts, parent.Name)
+		}
+		if parts == nil {
+			continue
+		}
+		slices.Reverse(parts)
+		paths[id] = strings.Join(parts, ":")
+		for _, name := range []string{a.Name, paths[id]} {
+			key := csvAccountKey(name)
+			if prev, exists := ids[key]; exists && prev != id {
+				ids[key] = 0
+			} else {
+				ids[key] = id
+			}
+		}
+	}
+	return ids, paths
+}
+
+// An ID of zero denotes the prospective fallback in the preview only.
+// Saving requires an explicit use_imbalance flag so missing IDs still fail.
+func loadCSVAccounts(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, userID, sourceID int64) (csvAccounts, error) {
+	book := csvAccounts{accounts: make(map[int64]csvAccount)}
+	rows, err := q.Query(`SELECT a.id,a.name,a.commodity_id,a.placeholder,c.mnemonic,c.fraction,a.account_type,COALESCE(a.parent_id,0)
+		FROM accounts a JOIN commodities c ON c.id=a.commodity_id
+		WHERE a.user_id=? AND a.account_type<>'ROOT' ORDER BY a.id`, userID)
 	if err != nil {
-		return 0, "", err
+		return book, err
 	}
-	defer tx.Rollback()
-	var id int64
-	var name string
-	err = tx.QueryRow(`SELECT id,name FROM accounts WHERE user_id=? AND commodity_id=? AND placeholder=0
- AND (name='Дисбаланс' OR name LIKE 'Дисбаланс-%' OR name='Imbalance' OR name LIKE 'Imbalance-%') ORDER BY id LIMIT 1`, userID, commodityID).Scan(&id, &name)
-	if err == nil {
-		return id, name, tx.Commit()
+	defer rows.Close()
+	var imbalances []csvAccount
+	for rows.Next() {
+		var a csvAccount
+		var kind string
+		if err := rows.Scan(&a.ID, &a.Name, &a.CommodityID, &a.Placeholder, &a.Currency, &a.Fraction, &kind, &a.ParentID); err != nil {
+			return book, err
+		}
+		book.accounts[a.ID] = a
+		if a.ID == sourceID {
+			book.source = a
+		}
+		if kind == models.AccountTypeEquity && a.ID != sourceID && a.Placeholder == 0 &&
+			(a.Name == "Дисбаланс" || strings.HasPrefix(a.Name, "Дисбаланс-") || a.Name == "Imbalance" || strings.HasPrefix(a.Name, "Imbalance-")) {
+			imbalances = append(imbalances, a)
+		}
 	}
-	if err != sql.ErrNoRows {
-		return 0, "", err
+	if err := rows.Err(); err != nil {
+		return book, err
 	}
-	var currency string
-	if err := tx.QueryRow(`SELECT mnemonic FROM commodities WHERE id=?`, commodityID).Scan(&currency); err != nil {
-		return 0, "", err
+	if book.source.ID == 0 {
+		return book, validationError("Исходный счёт не найден")
 	}
-	name = "Дисбаланс-" + currency
+	if book.source.Placeholder != 0 {
+		return book, validationError("Исходный счёт — контейнерный, выберите конечный счёт")
+	}
+	book.imbalance = csvAccount{Name: "Дисбаланс-" + book.source.Currency, CommodityID: book.source.CommodityID, Currency: book.source.Currency, Fraction: book.source.Fraction}
+	for _, a := range imbalances {
+		if a.CommodityID == book.source.CommodityID {
+			book.imbalance = a
+			break
+		}
+	}
+	return book, nil
+}
+
+func (book *csvAccounts) createImbalance(tx *sql.Tx, userID int64) error {
+	a := &book.imbalance
 	res, err := tx.Exec(`INSERT INTO accounts(user_id,name,account_type,commodity_id,commodity_scu,non_std_scu,description,hidden,placeholder)
- VALUES(?,?,'EQUITY',?,100,0,'Счёт для несбалансированных импортированных транзакций',0,0)`, userID, name, commodityID)
+		VALUES(?,?,'EQUITY',?,?,0,'Счёт для несбалансированных импортированных транзакций',0,0)`, userID, a.Name, a.CommodityID, a.Fraction)
 	if err != nil {
-		return 0, "", err
+		return err
 	}
-	id, err = res.LastInsertId()
+	a.ID, err = res.LastInsertId()
 	if err != nil {
-		return 0, "", err
+		return err
 	}
-	return id, name, tx.Commit()
+	book.accounts[a.ID] = *a
+	return nil
 }
 
 func csvAmountCents(amount float64) (int64, error) {
@@ -512,19 +536,6 @@ func getAccountByIDFrom(q interface {
 		acc.Description = description.String
 	}
 	return &acc, nil
-}
-
-// getAccountsMap - карта id -> *Account для всех счетов пользователя
-func (h *Handler) getAccountsMap(userID int64) (map[int64]*models.Account, error) {
-	accounts, err := h.getAccounts(userID)
-	if err != nil {
-		return nil, err
-	}
-	result := make(map[int64]*models.Account, len(accounts))
-	for _, acc := range accounts {
-		result[acc.ID] = acc
-	}
-	return result, nil
 }
 
 func csvAmountUnits(value float64, fraction int64, exact ...string) (int64, error) {

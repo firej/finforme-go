@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+// Use the wall-clock calendar date, just like stored DATETIME values. A string
+// boundary avoids converting the application server's midnight to another zone.
+func nextDayBoundary(day time.Time) string {
+	return day.AddDate(0, 0, 1).Format(time.DateOnly)
+}
+
 // transactionDate preserves the stored wall-clock time when older clients omit it.
 // This runs under the same finance write lock as the subsequent save.
 func transactionDate(tx *sql.Tx, userID, id int64, date time.Time, clock *string) (time.Time, error) {

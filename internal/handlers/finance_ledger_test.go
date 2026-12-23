@@ -80,11 +80,13 @@ func TestFinanceLedgerDuplicateDenominators(t *testing.T) {
 	if _, err = h.db.Exec(`UPDATE splits SET value_num=-100,value_denom=1 WHERE tx_id=? AND account_id=1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if h.findDuplicateTransaction(2, 1, "2026-09-05", -10000) != id {
-		t.Fatal("equal amount missed")
-	}
-	if h.findDuplicateTransaction(2, 1, "2026-09-05", -100) != 0 {
-		t.Fatal("different amount considered duplicate")
+	result := currencyPreview(t, h, 1, []csvImportRow{
+		{Date: "2026-09-05", Amount: -100, Description: "Purchase"},
+		{Date: "2026-09-05", Amount: -1, Description: "Purchase"},
+	})
+	var items []csvImportPreviewItem
+	if err := json.Unmarshal(result["items"], &items); err != nil || len(items) != 2 || !items[0].IsDuplicate || items[0].ExistingTxID != id || items[1].IsDuplicate || items[1].PossibleDuplicate {
+		t.Fatalf("duplicate amounts: %s %v", result, err)
 	}
 }
 func TestFinanceLedgerCSVRetry(t *testing.T) {

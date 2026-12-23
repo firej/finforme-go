@@ -147,6 +147,11 @@
     </div>
   </div>
 
+  <p class="form-hint">В колонке «Счёт (контрагент)» можно указать название или полный путь, например «Расходы:Еда». Для пустых ячеек используем историю операций.</p>
+  <div id="csvi-date-errors" class="csvi-msg err" hidden>
+    <p>Проверьте даты. Для каждой строки выберите новую дату или отметьте «Пропустить», затем снова сформируйте превью.</p>
+    <div id="csvi-date-list" style="max-height: 320px; overflow: auto;"></div>
+  </div>
   <button type="button" id="csvi-preview-btn" class="btn btn-primary">Сформировать превью →</button>
 </div>
 
@@ -173,7 +178,7 @@
 
   <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
     <button type="button" id="csvi-save-btn" class="btn btn-primary">Сохранить транзакции</button>
-    <button type="button" id="csvi-skip-dups" class="btn btn-ghost">Пропустить дубликаты</button>
+    <button type="button" id="csvi-skip-dups" class="btn btn-ghost">Пропустить полные совпадения</button>
     <button type="button" id="csvi-include-all" class="btn btn-ghost">Включить все</button>
     <a href="/finance/" class="btn btn-ghost">Отмена</a>
   </div>
@@ -207,6 +212,7 @@
   var hasHeader = true;
   var headerRow = null;
   var columnRoles = [];    // одна роль на колонку
+  var previewRevision = 0;
   var previewSourceID = 0;
   var previewItems = [];   // данные с сервера
 
@@ -219,10 +225,13 @@
     var row = [];
     var field = '';
     var i = 0;
+    var line = 1;
+    row.line = line;
     var inQuotes = false;
     var n = text.length;
     while (i < n) {
       var c = text[i];
+      if (c === '\n') line++;
       if (inQuotes) {
         if (c === '"') {
           if (i + 1 < n && text[i + 1] === '"') {
@@ -250,6 +259,7 @@
           row.push(field);
           rows.push(row);
           row = [];
+          row.line = line;
           field = '';
           i++;
         } else {
@@ -288,6 +298,7 @@
   function inferRole(headerName, sample) {
     var h = (headerName || '').toLowerCase().trim();
     if (/(date|дата|дат)/.test(h)) return 'date';
+    if (/сч[её]т.*контраген/.test(h)) return 'account';
     if (/(описан|назначен|комментар|memo|description|narrative|payee|merchant|контраген)/.test(h)) return 'description';
     if (/(валют|currency)/.test(h)) return 'currency';
     if (/(счёт|счет|account|категор)/.test(h)) return 'account';
@@ -321,6 +332,8 @@
 
   $('csvi-parse-btn').addEventListener('click', function() {
     showError('');
+    resetDateReview();
+    $('csvi-step2').style.display = 'none';
     var text = $('csvi-text').value;
     if (!text.trim()) { showError('Пустые данные'); return; }
 
@@ -413,7 +426,9 @@
 
     table.querySelectorAll('.csvi-role-sel').forEach(function(sel) {
       sel.addEventListener('change', function() {
+        var oldDateCol = columnRoles.indexOf('date');
         columnRoles[parseInt(sel.dataset.col, 10)] = sel.value;
+        if (columnRoles.indexOf('date') !== oldDateCol) resetDateReview();
       });
     });
   }
@@ -450,33 +465,20 @@
       }
       return null;
     }
-    var parts;
-    if (fmt === 'YYYY-MM-DD') {
-      var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-      if (!m) return null;
-      return m[1] + '-' + pad2(m[2]) + '-' + pad2(m[3]);
-    }
-    if (fmt === 'DD.MM.YYYY') {
-      var m2 = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
-      if (!m2) return null;
-      return m2[3] + '-' + pad2(m2[2]) + '-' + pad2(m2[1]);
-    }
-    if (fmt === 'DD/MM/YYYY') {
-      var m3 = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-      if (!m3) return null;
-      return m3[3] + '-' + pad2(m3[2]) + '-' + pad2(m3[1]);
-    }
-    if (fmt === 'MM/DD/YYYY') {
-      var m4 = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-      if (!m4) return null;
-      return m4[3] + '-' + pad2(m4[1]) + '-' + pad2(m4[2]);
-    }
-    if (fmt === 'DD-MM-YYYY') {
-      var m5 = s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})/);
-      if (!m5) return null;
-      return m5[3] + '-' + pad2(m5[2]) + '-' + pad2(m5[1]);
-    }
-    return null;
+    // Accept a time suffix from bank exports, but never a partial date.
+    s = s.replace(/[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/, '');
+    var separators = {'YYYY-MM-DD':'-', 'DD.MM.YYYY':'.', 'DD/MM/YYYY':'/', 'MM/DD/YYYY':'/', 'DD-MM-YYYY':'-'};
+    if (!separators[fmt]) return null;
+    var parts = s.split(separators[fmt]);
+    if (parts.length !== 3) return null;
+    var year = fmt === 'YYYY-MM-DD' ? parts[0] : parts[2];
+    var month = fmt === 'MM/DD/YYYY' ? parts[0] : parts[1];
+    var day = fmt === 'YYYY-MM-DD' ? parts[2] : fmt === 'MM/DD/YYYY' ? parts[1] : parts[0];
+    if (!/^\d{4}$/.test(year) || year === '0000' || !/^\d{1,2}$/.test(month) || !/^\d{1,2}$/.test(day)) return null;
+    var leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    var days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (+month < 1 || +month > 12 || +day < 1 || +day > days[month - 1]) return null;
+    return year + '-' + pad2(month) + '-' + pad2(day);
   }
   function pad2(s) { s = String(s); return s.length < 2 ? '0' + s : s; }
 
@@ -517,12 +519,13 @@
   }
 
   // ── Шаг 2 → подготовка строк для превью ──────────────────────────────────
-  function buildRowsForPreview() {
+  function buildRowsForPreview(corrections) {
     var dateCol = columnRoles.indexOf('date');
     var amountCol = columnRoles.indexOf('amount');
     var debitCol = columnRoles.indexOf('amount_debit');
     var creditCol = columnRoles.indexOf('amount_credit');
     var descCol = columnRoles.indexOf('description');
+    var accountCol = columnRoles.indexOf('account');
     var currencyCol = columnRoles.indexOf('currency');
 
     if (dateCol < 0) return { error: 'Не выбрана колонка с датой' };
@@ -533,15 +536,26 @@
     var decSel = $('csvi-decimal').value;
     var invert = $('csvi-invert').checked;
 
-    var out = [];
+    var dates = [];
+    var errors = [];
     var skipped = 0;
+    parsedRows.forEach(function(row, index) {
+      var raw = row[dateCol] || '';
+      var fix = corrections && corrections.get(index);
+      if (fix && fix.skip) { skipped++; return; }
+      dates[index] = fix ? parseDate(fix.date, 'YYYY-MM-DD') : parseDate(raw, fmt);
+      if (!dates[index]) errors.push({index: index, line: sourceLine(row, index), raw: raw});
+    });
+    if (errors.length) return { dateErrors: errors };
+
+    var out = [];
     for (var i = 0; i < parsedRows.length; i++) {
       var r = parsedRows[i];
-      var dateStr = parseDate(r[dateCol] || '', fmt);
-      if (!dateStr) { skipped++; continue; }
+      var dateStr = dates[i];
+      if (!dateStr) continue;
 
       var amountExact;
-      var rowLabel = 'Строка ' + (i + (hasHeader ? 2 : 1)) + '. ';
+      var rowLabel = 'Строка ' + sourceLine(r, i) + '. ';
       if (hasHeader && r.length > headerRow.length) {
         return { error: rowLabel + 'Лишние колонки. Проверьте разделитель CSV и кавычки вокруг суммы.' };
       }
@@ -570,21 +584,27 @@
 
       var desc = descCol >= 0 ? (r[descCol] || '').trim() : '';
 
-      out.push({ date: dateStr, amount: amount, amount_exact: amountExact, description: desc, currency: currencyCol >= 0 ? (r[currencyCol] || '').trim() : '' });
+      out.push({ date: dateStr, amount: amount, amount_exact: amountExact, description: desc,
+        account: accountCol >= 0 ? (r[accountCol] || '').trim() : undefined,
+        currency: currencyCol >= 0 ? (r[currencyCol] || '').trim() : '' });
     }
     return { rows: out, skipped: skipped };
   }
 
+  function sourceLine(row, index) {
+    return row.line || index + (hasHeader ? 2 : 1);
+  }
+
   $('csvi-preview-btn').addEventListener('click', function() {
     showError('');
-    previewSourceID = 0;
-    previewItems = [];
-    $('csvi-step3').style.display = 'none';
+    invalidatePreview();
+    var revision = previewRevision;
     var srcID = parseInt($('csvi-source').value, 10);
     if (!srcID) { showError('Выберите исходный счёт'); return; }
-    var built = buildRowsForPreview();
+    var built = buildRowsForPreview(dateCorrections);
+    if (built.dateErrors) { reviewDates(built.dateErrors); return; }
     if (built.error) { showError(built.error); return; }
-    if (!built.rows.length) { showError('Не удалось разобрать ни одной строки'); return; }
+    if (!built.rows.length) { showError('Все строки пропущены. Снимите отметку «Пропустить» и исправьте дату.'); return; }
 
     var btn = $('csvi-preview-btn');
     btn.disabled = true; btn.textContent = 'Загрузка превью…';
@@ -597,15 +617,11 @@
     .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
     .then(function(res) {
       btn.disabled = false; btn.textContent = 'Сформировать превью →';
+      if (revision !== previewRevision) return;
       if (!res.ok) { showError(res.data.error || 'Ошибка превью'); return; }
       if (parseInt($('csvi-source').value, 10) !== srcID) return;
       previewSourceID = srcID;
-      if (!allAccounts.some(function(a) { return a.id === res.data.imbalance_account_id; })) {
-        allAccounts.push({id:res.data.imbalance_account_id, name:res.data.imbalance_account_nm, display:res.data.imbalance_account_nm, commodity_id:res.data.source_commodity_id, currency:res.data.source_currency});
-      }
-      previewItems = (res.data.items || []).map(function(it) {
-        return Object.assign({}, it, { skip: it.is_duplicate || !!it.error });
-      });
+      previewItems = (res.data.items || []).map(preparePreviewItem);
       renderPreview(res.data, built.skipped);
       $('csvi-step3').style.display = '';
       $('csvi-step3').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -616,25 +632,116 @@
     });
   });
 
+  var dateCorrections = new Map();
+  function resetDateReview() {
+    dateCorrections.clear();
+    $('csvi-date-list').replaceChildren();
+    $('csvi-date-errors').hidden = true;
+    invalidatePreview();
+  }
+  function invalidatePreview() {
+    previewRevision++;
+    previewItems = [];
+    previewSourceID = 0;
+    $('csvi-step3').style.display = 'none';
+  }
+  $('csvi-date-fmt').addEventListener('change', resetDateReview);
+
+  function reviewDates(errors) {
+    var list = $('csvi-date-list');
+    errors.forEach(function(error) {
+      if (dateCorrections.has(error.index)) return;
+      var fix = {date: '', skip: false};
+      dateCorrections.set(error.index, fix);
+      var row = document.createElement('div');
+      var label = document.createElement('label');
+      label.textContent = 'Строка ' + error.line + ': ' + (error.raw.trim() ? '«' + error.raw + '»' : 'пустая дата') + ' ';
+      var input = document.createElement('input');
+      input.type = 'date';
+      input.id = 'csvi-date-' + error.index;
+      label.appendChild(input);
+      var skipLabel = document.createElement('label');
+      var skip = document.createElement('input');
+      skip.type = 'checkbox';
+      skipLabel.append(skip, ' Пропустить');
+      row.append(label, skipLabel);
+      list.appendChild(row);
+      function update() {
+        fix.date = input.value;
+        fix.skip = skip.checked;
+        input.disabled = fix.skip;
+        invalidatePreview();
+      }
+      input.addEventListener('input', update);
+      skip.addEventListener('change', update);
+    });
+    $('csvi-date-errors').hidden = false;
+    $('csvi-date-' + errors[0].index).focus();
+  }
+
   // ── Шаг 3: превью ────────────────────────────────────────────────────────
-  function renderPreview(data, parseSkipped) {
+  function preparePreviewItem(it) {
+    return Object.assign({}, it, {
+      matchedAccountID: it.is_duplicate ? it.other_account_id : null,
+      skip: !!it.is_duplicate || !!it.error
+    });
+  }
+
+  function changePreviewAccount(it, id) {
+    it.other_account_id = id;
+    it.account_issue = '';
+    if (it.matchedAccountID === null) return;
+    it.is_duplicate = id === it.matchedAccountID;
+    it.possible_duplicate = !it.is_duplicate;
+    it.skip = it.is_duplicate;
+  }
+
+  function previewAccounts(data) {
+    var options = allAccounts.filter(function(a) {
+      return a.id !== data.source_account_id && a.commodity_id === data.source_commodity_id;
+    });
+    if (!options.some(function(a) { return a.id === data.imbalance_account_id; })) {
+      options.push({id:data.imbalance_account_id, name:data.imbalance_account_nm, currency:data.source_currency});
+    }
+    return options;
+  }
+
+  function rowsToSave(items) {
+    return items.filter(function(it) { return !it.skip && !it.error && !it.account_issue; }).map(function(it) {
+      return {
+        date: it.date, amount: it.amount, amount_exact: it.amount_exact,
+        description: it.description, currency: it.currency,
+        other_account_id: it.other_account_id, use_imbalance: it.other_account_id === 0
+      };
+    });
+  }
+
+  function renderPreviewStats(data, parseSkipped) {
     var stats = $('csvi-stats');
     var total = previewItems.length;
     var dups = previewItems.filter(function(it) { return it.is_duplicate; }).length;
+    var possible = previewItems.filter(function(it) { return it.possible_duplicate; }).length;
     stats.innerHTML =
-      '<b>Исходный счёт:</b> ' + escapeHtml(data.source_account_name || '') +
-      ' &nbsp; · &nbsp; <b>Строк:</b> ' + total +
-      ' &nbsp; · &nbsp; <b>Дубликатов:</b> ' + dups +
-      (parseSkipped ? ' &nbsp; · &nbsp; <b>Пропущено при парсинге:</b> ' + parseSkipped : '') +
-      ' &nbsp; · &nbsp; Счёт «Дисбаланс»: <b>' + escapeHtml(data.imbalance_account_nm || '') + '</b>';
+      '<b>Исходный счёт</b> ' + escapeHtml(data.source_account_name || '') +
+      ' &nbsp; · &nbsp; <b>Строк</b> ' + total +
+      ' &nbsp; · &nbsp; <b>Полных совпадений</b> ' + dups +
+      ' &nbsp; · &nbsp; <b>Возможных дублей</b> ' + possible +
+      (parseSkipped ? ' &nbsp; · &nbsp; <b>Пропущено вручную</b> ' + parseSkipped : '') +
+      (dups ? '<br>По умолчанию пропускаем строки, где совпали дата, сумма, описание и второй счёт. Их можно включить вручную.' : '') +
+      (possible ? '<br>Возможные дубли по умолчанию выбраны для импорта. Проверьте покупки с одинаковой датой и суммой.' : '') +
+      (data.imbalance_account_id === 0 ? '<br>Счёт «' + escapeHtml(data.imbalance_account_nm) + '» появится при сохранении, если вы выберете его для импорта.' : '');
+  }
 
+  function renderPreview(data, parseSkipped) {
+    var options = previewAccounts(data);
+    renderPreviewStats(data, parseSkipped);
     var body = $('csvi-preview-body');
     body.innerHTML = '';
 
     previewItems.forEach(function(it, idx) {
       var tr = document.createElement('tr');
       if (it.error) tr.classList.add('err');
-      else if (it.is_duplicate) tr.classList.add('dup');
+      else if (it.is_duplicate || it.possible_duplicate) tr.classList.add('dup');
       if (it.skip) tr.classList.add('csvi-row-skipped');
 
       // skip checkbox
@@ -643,6 +750,7 @@
       var cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = !it.skip;
+      cb.disabled = !!it.error;
       cb.title = 'Импортировать';
       cb.addEventListener('change', function() {
         it.skip = !cb.checked;
@@ -676,32 +784,60 @@
       var tdAcc = document.createElement('td');
       var sel = document.createElement('select');
       sel.className = 'form-select csvi-acct-select';
-      allAccounts.filter(function(a) { return a.id !== data.source_account_id && a.commodity_id === data.source_commodity_id; }).forEach(function(a) {
+      if (it.account_issue) {
+        var prompt = document.createElement('option');
+        prompt.textContent = '— Выберите счёт —';
+        prompt.value = '';
+        prompt.disabled = true;
+        prompt.selected = true;
+        sel.appendChild(prompt);
+      }
+      options.forEach(function(a) {
         var opt = document.createElement('option');
         opt.value = a.id;
-        opt.textContent = (a.display || a.name) + " (" + a.currency + ")";
-        if (a.id === it.other_account_id) opt.selected = true;
+        opt.textContent = ((data.account_paths || {})[a.id] || a.display || a.name) + " (" + a.currency + ")";
+        if (!it.account_issue && a.id === it.other_account_id) opt.selected = true;
         sel.appendChild(opt);
       });
+      sel.disabled = !!it.error;
       sel.addEventListener('change', function() {
-        it.other_account_id = parseInt(sel.value, 10);
+        changePreviewAccount(it, parseInt(sel.value, 10));
+        cb.checked = !it.skip;
+        tr.classList.toggle('csvi-row-skipped', it.skip);
+        renderPreviewStatus(tdSt, it, data);
+        renderPreviewStats(data, parseSkipped);
       });
       tdAcc.appendChild(sel);
       tr.appendChild(tdAcc);
 
       // status
       var tdSt = document.createElement('td');
-      if (it.error) {
-        tdSt.innerHTML = '<span class="csvi-badge dup">' + escapeHtml(it.error) + '</span>';
-      } else if (it.is_duplicate) {
-        tdSt.innerHTML = '<span class="csvi-badge dup">дубликат</span>';
-      } else {
-        tdSt.innerHTML = '<span class="csvi-badge new">новая</span>';
-      }
+      renderPreviewStatus(tdSt, it, data);
       tr.appendChild(tdSt);
 
       body.appendChild(tr);
     });
+  }
+
+  function renderPreviewStatus(tdSt, it, data) {
+    tdSt.textContent = '';
+    if (it.error) {
+      tdSt.innerHTML = '<span class="csvi-badge dup">' + escapeHtml(it.error) + '</span>';
+    } else if (it.account_issue) {
+      tdSt.textContent = it.account_issue + '. Выберите счёт или снимите отметку импорта.';
+    } else if (it.is_duplicate) {
+      var link = document.createElement('a');
+      link.className = 'csvi-badge dup';
+      link.href = '/finance/account/' + data.source_account_id + '#transaction-' + it.existing_tx_id;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = 'Совпадение №' + it.existing_tx_id;
+      tdSt.appendChild(link);
+    } else if (it.possible_duplicate) {
+      tdSt.innerHTML = '<span class="csvi-badge dup">Возможный дубль</span>';
+    } else {
+      tdSt.innerHTML = '<span class="csvi-badge new">новая</span>';
+    }
   }
 
   function formatAmount(n,exact) {
@@ -716,7 +852,7 @@
     renderPreviewRefresh();
   });
   $('csvi-include-all').addEventListener('click', function() {
-    previewItems.forEach(function(it) { it.skip = false; });
+    previewItems.forEach(function(it) { it.skip = !!it.error; });
     renderPreviewRefresh();
   });
   function renderPreviewRefresh() {
@@ -732,7 +868,7 @@
   }
 
   $('csvi-source').addEventListener('change', function() {
-    previewSourceID = 0; previewItems = []; $('csvi-step3').style.display = 'none';
+    invalidatePreview();
   });
 
   $('csvi-save-btn').addEventListener('click', function() {
@@ -741,18 +877,15 @@
     var srcID = parseInt($('csvi-source').value, 10);
     if (!srcID || srcID !== previewSourceID) { showError('Сформируйте превью для выбранного счёта заново'); return; }
 
-    var toSave = previewItems
-      .filter(function(it) { return !it.skip && !it.error; })
-      .map(function(it) {
-        return {
-          date: it.date,
-          amount: it.amount,
-          amount_exact: it.amount_exact,
-          description: it.description,
-          currency: it.currency,
-          other_account_id: it.other_account_id
-        };
-      });
+    var unresolved = previewItems.findIndex(function(it) { return !it.skip && it.account_issue; });
+    if (unresolved >= 0) {
+      msg.style.display = '';
+      msg.className = 'csvi-msg err';
+      msg.textContent = 'Выберите второй счёт или снимите отметку импорта для этой строки.';
+      $('csvi-preview-body').querySelectorAll('select')[unresolved].focus();
+      return;
+    }
+    var toSave = rowsToSave(previewItems);
 
     if (!toSave.length) {
       msg.style.display = '';
@@ -780,7 +913,9 @@
       }
       msg.style.display = '';
       msg.className = 'csvi-msg ok';
-      msg.textContent = 'Сохранено транзакций: ' + (res.data.saved || 0) + '. Перенаправление…';
+      msg.textContent = res.data.already_imported
+        ? 'Этот пакет уже импортирован. Открываем счёт…'
+        : 'Сохранено транзакций: ' + (res.data.saved || 0) + '. Перенаправление…';
       setTimeout(function() { window.location.href = '/finance/account/' + srcID; }, 1200);
     })
     .catch(function(err) {

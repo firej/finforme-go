@@ -213,35 +213,44 @@ func TestFinanceCurrencyCSVImbalance(t *testing.T) {
 	if err := json.Unmarshal(result["items"], &items); err != nil {
 		t.Fatal(err)
 	}
-	if id == 4 || len(items) != 3 || items[0].OtherAccountID != id || items[0].Error != "" || items[1].Error == "" || items[2].Error == "" {
+	if id != 0 || len(items) != 3 || items[0].OtherAccountID != 0 || !items[0].UseImbalance || items[0].OtherAccountName != "Дисбаланс-USD" || items[0].Error != "" || items[1].Error == "" || items[2].Error == "" {
 		t.Fatalf("unsafe CSV preview: %s", result)
 	}
-	account, err := h.getAccountByID(2, id)
-	if err != nil || account.CommodityID != 2 {
-		t.Fatal("imbalance uses wrong currency", err)
+	var count int
+	if err := h.db.QueryRow("SELECT COUNT(*) FROM accounts WHERE user_id=2").Scan(&count); err != nil || count != 5 {
+		t.Fatalf("preview changed accounts: %d %v", count, err)
 	}
-	again, _, err := h.getOrCreateImbalanceAccount(2, 2)
-	if err != nil || again != id {
-		t.Fatal("duplicate imbalance", err)
+	save := csvImportSaveItem{Date: "2026-09-06", Amount: -100, Currency: "USD", UseImbalance: true}
+	for range 2 {
+		if w := currencySave(t, h, 3, []csvImportSaveItem{save}); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
 	}
-	rub, _, err := h.getOrCreateImbalanceAccount(2, 1)
-	if err != nil || rub != 4 {
+	book, err := loadCSVAccounts(h.db, 2, 3)
+	if err != nil || book.imbalance.ID == 0 || book.imbalance.CommodityID != 2 || len(book.accounts) != 6 {
+		t.Fatalf("saved fallback: %+v %v", book.imbalance, err)
+	}
+	items = nil
+	result = currencyPreview(t, h, 3, []csvImportRow{{Date: "2026-09-07", Amount: -20}})
+	if err := json.Unmarshal(result["items"], &items); err != nil || len(items) != 1 || items[0].OtherAccountID != book.imbalance.ID || items[0].UseImbalance {
+		t.Fatalf("existing fallback not reused: %s %v", result, err)
+	}
+	book, err = loadCSVAccounts(h.db, 2, 1)
+	if err != nil || book.imbalance.ID != 4 {
 		t.Fatal("existing RUB imbalance not reused", err)
 	}
 }
 
 func TestFinanceCurrencyCSVSaveIsAtomic(t *testing.T) {
 	h := financeTestHandler(t)
-	usd, _, err := h.getOrCreateImbalanceAccount(2, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	valid := csvImportSaveItem{Date: "2026-09-05", Amount: -100, Currency: "USD", OtherAccountID: usd, Description: "USD expense"}
+	valid := csvImportSaveItem{Date: "2026-09-05", Amount: -100, Currency: "USD", UseImbalance: true, Description: "USD expense"}
 	for _, tc := range []struct {
 		name   string
 		change func(*csvImportSaveItem)
 	}{
-		{"different account currency", func(i *csvImportSaveItem) { i.OtherAccountID = 2 }},
+		{"different account currency", func(i *csvImportSaveItem) { i.UseImbalance = false; i.OtherAccountID = 2 }},
+		{"missing account", func(i *csvImportSaveItem) { i.UseImbalance = false }},
+		{"ambiguous account", func(i *csvImportSaveItem) { i.OtherAccountID = 2 }},
 		{"different row currency", func(i *csvImportSaveItem) { i.Currency = "RUB" }},
 		{"zero", func(i *csvImportSaveItem) { i.Amount = 0 }},
 		{"excess precision", func(i *csvImportSaveItem) { i.Amount = 1.001 }},
@@ -256,6 +265,9 @@ func TestFinanceCurrencyCSVSaveIsAtomic(t *testing.T) {
 			var count int
 			if err := h.db.QueryRow(`SELECT COUNT(*) FROM transactions`).Scan(&count); err != nil || count != 0 {
 				t.Fatal("CSV partially saved", err)
+			}
+			if err := h.db.QueryRow("SELECT COUNT(*) FROM accounts WHERE user_id=2").Scan(&count); err != nil || count != 5 {
+				t.Fatal("failed save left an imbalance account", count, err)
 			}
 		})
 	}
@@ -276,17 +288,25 @@ func TestFinanceCurrencyConcurrentImbalance(t *testing.T) {
 		t.Skip("requires InnoDB row locks")
 	}
 	h := financeTestHandler(t)
-	type result struct {
-		id  int64
-		err error
+	cookie := authCookie(t, h, 2)
+	done := make(chan *httptest.ResponseRecorder, 2)
+	for _, date := range []string{"2026-09-05", "2026-09-06"} {
+		req := httptest.NewRequest("POST", "/", strings.NewReader(`{"source_account_id":3,"items":[{"date":"`+date+`","amount":-20,"use_imbalance":true}]}`))
+		req.AddCookie(cookie)
+		go func() {
+			w := httptest.NewRecorder()
+			h.APIImportCSVSave(w, req)
+			done <- w
+		}()
 	}
-	done := make(chan result, 2)
-	for i := 0; i < 2; i++ {
-		go func() { id, _, err := h.getOrCreateImbalanceAccount(2, 2); done <- result{id, err} }()
+	for range 2 {
+		if w := <-done; w.Code != 200 {
+			t.Errorf("concurrent save: %d %s", w.Code, w.Body.String())
+		}
 	}
-	first, second := <-done, <-done
-	if first.err != nil || second.err != nil || first.id != second.id {
-		t.Fatalf("concurrent imbalance: %+v %+v", first, second)
+	var accounts, splits int
+	if err := h.db.QueryRow(`SELECT COUNT(DISTINCT a.id), COUNT(s.id) FROM accounts a LEFT JOIN splits s ON s.account_id=a.id WHERE a.user_id=2 AND a.name='Дисбаланс-USD'`).Scan(&accounts, &splits); err != nil || accounts != 1 || splits != 2 {
+		t.Fatal("concurrent imbalance", accounts, splits, err)
 	}
 }
 
