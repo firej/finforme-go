@@ -24,7 +24,7 @@
   <section class="card">
     {{if .Total}}
       <h2 style="color:var(--red)">Найдено нарушений — {{.Total}}</h2>
-      <p>Проверьте записи по выписке или исходному файлу. Диагностика не меняет данные.</p>
+      <p>Проверьте записи по выписке или исходному файлу. Изменения применяются только после подтверждения.</p>
     {{else if or .Accounts .Transactions .Splits}}
       <h2 style="color:var(--green)">Нарушений не найдено</h2>
       <p>Проверены ссылки, валюты счетов, точность сумм и баланс проводок.</p>
@@ -45,11 +45,20 @@
     {{range .Issues}}
     <div class="audit-row">
       <div>
-        {{if .TransactionID}}<a href="/finance/history?transaction_id={{.TransactionID}}">Операция №{{.TransactionID}}</a>{{end}}
+        {{if .TransactionID}}<strong>Операция №{{.TransactionID}}</strong>{{end}}
         {{if .SplitID}}<span>Проводка №{{.SplitID}}</span>{{end}}
         {{if .AccountID}}<span>Счёт №{{.AccountID}} · {{.AccountName}}</span>{{end}}
       </div>
-      <span>{{.Problem}}</span>
+      <div>
+        <span>{{.Problem}}</span>
+        {{if .TransactionID}}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
+          <a class="btn btn-ghost btn-sm" href="/finance/transaction/0/{{.TransactionID}}">Открыть</a>
+          <a class="btn btn-ghost btn-sm" href="/finance/audit/{{.TransactionID}}/repair">Исправить</a>
+          <a class="btn btn-danger btn-sm" style="color:var(--red)" href="/finance/audit/{{.TransactionID}}/delete">Удалить</a>
+        </div>
+        {{end}}
+      </div>
     </div>
     {{else}}<p>На этой странице записей нет. <a href="/finance/audit">К началу списка</a></p>{{end}}
     {{if or .Previous .Next}}

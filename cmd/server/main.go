@@ -101,6 +101,7 @@ func main() {
 	r.HandleFunc("/finance/import/csv", h.RequireAuth(h.FinanceImportCSV)).Methods("GET")
 
 	r.HandleFunc("/finance/audit", h.RequireAuth(h.FinanceAudit)).Methods("GET")
+	r.HandleFunc("/finance/audit/{id:[0-9]+}/{action:repair|delete}", h.RequireAuth(h.FinanceReview)).Methods("GET", "POST")
 	r.HandleFunc("/finance/history", h.RequireAuth(h.FinanceHistory)).Methods("GET")
 
 	// Админка

@@ -85,9 +85,12 @@
       </div>
       {{template "transaction_rate_fields" .}}
       {{end}}
-      <div style="display:flex;gap:8px;margin-top:20px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:20px;">
         <button type="submit" class="btn btn-primary">Сохранить</button>
         <a href="{{if .AccountID}}/finance/account/{{.AccountID}}{{else}}/finance/{{end}}" class="btn btn-ghost">Отмена</a>
+        {{if .Transaction}}
+        <a class="btn btn-danger" style="margin-left:auto" href="/finance/audit/{{.Transaction.ID}}/delete?return_account={{.AccountID}}">Удалить</a>
+        {{end}}
       </div>
     </form>
 

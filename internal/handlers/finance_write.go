@@ -18,6 +18,8 @@ import (
 	"github.com/evbogdanov/finforme/internal/models"
 )
 
+func (h *Handler) ledger() ledger.Store { return ledger.NewStore(h.db) }
+
 // Serialize financial writes for one user before reading any validation state.
 // UPDATE takes an InnoDB row lock even if the value does not change. It also
 // works with SQLite in tests; RowsAffected is intentionally not used here.

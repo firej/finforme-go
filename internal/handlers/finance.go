@@ -1062,7 +1062,7 @@ func (h *Handler) getAccountTransactions(userID, accountID int64, sortOrder stri
 func (h *Handler) getTransaction(userID, txID int64) (*models.Transaction, []map[string]interface{}, []map[string]interface{}) {
 	var tx models.Transaction
 	err := h.db.QueryRow(`
-		SELECT id, description, post_date, enter_date, tags, COALESCE(comment,'')
+		SELECT id, COALESCE(description,''), post_date, enter_date, COALESCE(tags,''), COALESCE(comment,'')
 		FROM transactions WHERE id = ? AND user_id = ?
 	`, txID, userID).Scan(&tx.ID, &tx.Description, &tx.PostDate, &tx.EnterDate, &tx.Tags, &tx.Comment)
 
@@ -1074,7 +1074,7 @@ func (h *Handler) getTransaction(userID, txID int64) (*models.Transaction, []map
 		SELECT s.id, s.account_id, s.value_num, s.value_denom, a.name,
 		       a.commodity_id, COALESCE(c.sign, ''), COALESCE(c.mnemonic, '')
 		FROM splits s
-		LEFT JOIN accounts a ON s.account_id = a.id
+		LEFT JOIN accounts a ON s.account_id = a.id AND s.user_id = a.user_id
 		LEFT JOIN commodities c ON a.commodity_id = c.id
 		WHERE s.tx_id = ? AND s.user_id = ?
 	`, txID, userID)

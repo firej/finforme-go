@@ -135,12 +135,7 @@
     <button type="submit" id="modal-submit-btn" class="btn btn-primary">Сохранить</button>
     <button type="button" class="btn btn-ghost" onclick="closeTransactionDrawer()">Отмена</button>
     {{if .Transaction}}
-    <button type="button" class="btn btn-danger" style="margin-left:auto;"
-      hx-delete="/api/v1/finance/transaction/delete?id={{.Transaction.ID}}"
-      hx-confirm="Удалить транзакцию?"
-      hx-on::after-request="if(event.detail.successful){closeTransactionDrawer();showToast('Транзакция удалена','error');refreshTransactionsTable();}">
-      Удалить
-    </button>
+    <a class="btn btn-danger" style="margin-left:auto" href="/finance/audit/{{.Transaction.ID}}/delete?return_account={{.AccountID}}">Удалить</a>
     {{end}}
   </div>
 </form>

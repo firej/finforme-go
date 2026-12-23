@@ -1,0 +1,87 @@
+{{define "finance_review.html"}}
+{{template "header" .}}
+<style>
+  .review { max-width: 760px; display:grid; gap:16px; }
+  .review .card { padding:18px; display:grid; gap:12px; }
+  .review h2 { font-size:17px; }
+  .review p { line-height:1.55; font-size:14px; color:var(--text-secondary); overflow-wrap:anywhere; }
+  .review .notice { padding:12px; border-radius:8px; background:var(--amber-subtle); color:var(--text-primary); }
+  .review-line { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; border-top:1px solid var(--border); padding-top:10px; font-size:14px; overflow-wrap:anywhere; }
+  .review-fields { display:grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr); gap:8px; }
+  .review-fields label { min-width:0; }
+  .review-actions { display:flex; flex-wrap:wrap; gap:8px; }
+  @media(max-width:540px){.review-fields { grid-template-columns:1fr; border-top:1px solid var(--border); padding-top:8px; }}
+</style>
+<div class="topbar">{{template "mobile_menu_btn" .}}
+  <h1 class="topbar-title">{{if .Remove}}Удаление{{else}}Исправление{{end}} операции №{{.TxID}}</h1>
+</div>
+<form method="post" class="review">
+  <input type="hidden" name="return_account" value="{{.ReturnAccount}}">
+  {{if .Warning}}<p class="notice" role="alert">{{.Warning}}</p>{{end}}
+  {{with .Review.Before}}
+  <section class="card">
+    <h2>{{if .Description}}{{.Description}}{{else}}Без описания{{end}}</h2>
+    <p>{{.Date.Format "02.01.2006 15:04:05"}}{{if .Comment}} · {{.Comment}}{{end}}</p>
+    {{range .Splits}}
+    <div class="review-line"><span>{{.Account}} · №{{.AccountID}}</span><strong>{{.Amount}} {{.Currency}}</strong></div>
+    {{else}}<p>Проводок нет.</p>{{end}}
+  </section>
+  {{end}}
+  {{if .CanEdit}}
+  <section class="card">
+    <h2>Правильные проводки</h2>
+    <p>Проверьте счета и суммы по выписке. Для списания укажите минус, для зачисления — положительную сумму. В одной валюте итог должен быть равен нулю.</p>
+    {{range $i, $row := .Review.Rows}}
+    <div class="review-fields">
+      <label><span class="form-label">Счёт</span>
+        <select name="account" class="form-select">
+          <option value="">Выберите счёт</option>
+          {{range $.Review.Options}}<option value="{{.ID}}" {{if eq .ID $row.AccountID}}selected{{end}}>{{.Name}} · {{.Currency}} · №{{.ID}}</option>{{end}}
+        </select>
+      </label>
+      <label><span class="form-label">Сумма со знаком</span>
+        <input name="value" class="form-input" value="{{$row.Value}}" placeholder="Например, -100">
+      </label>
+    </div>
+    {{end}}
+    {{if ge (len .Review.Before.Splits) 2}}<p>Если дополнительная проводка не нужна, оставьте последнюю строку пустой.</p>{{end}}
+  </section>
+  {{end}}
+  {{if .Review.Confirmation}}
+    <input type="hidden" name="confirmation" value="{{.Review.Confirmation}}">
+    {{if not .Remove}}
+    <section class="card">
+      <h2>Проводки после исправления</h2>
+      {{range $row := .Review.Rows}}
+        <input type="hidden" name="account" value="{{$row.AccountID}}">
+        <input type="hidden" name="value" value="{{$row.Value}}">
+        {{if $row.AccountID}}{{range $.Review.Options}}{{if eq .ID $row.AccountID}}
+          <div class="review-line"><span>{{.Name}} · №{{.ID}}</span><strong>{{$row.Value}} {{.Currency}}</strong></div>
+        {{end}}{{end}}{{end}}
+      {{end}}
+    </section>
+    {{end}}
+    <section class="card">
+      <h2>Изменение остатков</h2>
+      <p>Изменение по каждому счёту с даты операции. Сверки за этот период могут потребовать повторной проверки.</p>
+      {{range .Review.Impacts}}
+        <div class="review-line"><span>{{.Name}} · №{{.AccountID}}</span>
+          {{if eq .Delta "0"}}<strong>Без изменений</strong>{{else}}<strong>{{.Delta}} {{.Currency}}</strong>{{end}}
+        </div>
+      {{else}}<p>Остатки не изменятся.</p>{{end}}
+      {{if .Remove}}
+        {{if .Review.Invalid}}<p class="notice">После удаления восстановить эту операцию из истории не получится. Её проводки не проходят проверку баланса.</p>{{else}}<p>Операция будет удалена вместе со всеми проводками.</p>{{end}}
+      {{else}}<p>Проводки будут заменены. Дата, описание, комментарий и теги сохранятся.</p>{{end}}
+    </section>
+  {{end}}
+  <div class="review-actions">
+    {{if .CanEdit}}<button class="btn btn-primary" name="step" value="preview">Проверить изменения</button>{{end}}
+    {{if .Review.Confirmation}}
+      <button class="btn {{if .Remove}}btn-danger{{else}}btn-primary{{end}}" name="step" value="confirm">{{if .Remove}}Подтвердить удаление{{else}}Подтвердить исправление{{end}}</button>
+      {{if not .Remove}}<button class="btn btn-ghost" name="step" value="edit">Изменить</button>{{end}}
+    {{end}}
+    <a class="btn btn-ghost" href="{{if gt .ReturnAccount 0}}/finance/account/{{.ReturnAccount}}{{else}}/finance/audit{{end}}">Отмена</a>
+  </div>
+</form>
+{{template "footer" .}}
+{{end}}
