@@ -1,0 +1,67 @@
+{{define "finance_audit.html"}}
+{{template "header" .}}
+<style>
+  .audit { max-width: 1000px; display: grid; gap: 16px; }
+  .audit .card { padding: 20px; }
+  .audit h2 { font-size: 17px; margin-bottom: 8px; }
+  .audit p { color: var(--text-secondary); font-size: 14px; line-height: 1.55; }
+  .audit-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 14px; margin-top: 20px; }
+  .audit-counts dt { font-size: 13px; color: var(--text-secondary); }
+  .audit-counts dd { margin-top: 4px; font-size: 22px; font-weight: 600; }
+  .audit-row { display: grid; grid-template-columns: minmax(160px, 1fr) 2fr; gap: 8px; border-top: 1px solid var(--border); padding: 14px 0; font-size: 14px; overflow-wrap: anywhere; }
+  .audit-row > div { display: grid; gap: 4px; }
+  .audit-row a { color: var(--accent-text); }
+  .audit nav { display: flex; justify-content: space-between; gap: 8px; }
+  @media(max-width: 600px) { .audit-row { grid-template-columns: 1fr; } .audit .card { padding: 14px; } }
+</style>
+<div class="topbar">
+  {{template "mobile_menu_btn" .}}
+  <h1 class="topbar-title">Целостность данных</h1>
+  <a class="btn btn-ghost" href="/finance/audit">Проверить снова</a>
+</div>
+{{with .Audit}}
+<div class="audit">
+  <section class="card">
+    {{if .Total}}
+      <h2 style="color:var(--red)">Найдено нарушений — {{.Total}}</h2>
+      <p>Проверьте записи по выписке или исходному файлу. Диагностика не меняет данные.</p>
+    {{else if or .Accounts .Transactions .Splits}}
+      <h2 style="color:var(--green)">Нарушений не найдено</h2>
+      <p>Проверены ссылки, валюты счетов, точность сумм и баланс проводок.</p>
+    {{else}}
+      <h2>Пока нечего проверять</h2>
+      <p>В книге ещё нет счетов и операций.</p>
+    {{end}}
+    <dl class="audit-counts">
+      <div><dt>Счетов</dt><dd>{{.Accounts}}</dd></div>
+      <div><dt>Операций</dt><dd>{{.Transactions}}</dd></div>
+      <div><dt>Проводок</dt><dd>{{.Splits}}</dd></div>
+      <div><dt>Операций в разных валютах</dt><dd>{{.Mixed}}</dd></div>
+    </dl>
+  </section>
+  {{if .Total}}
+  <section class="card">
+    <h2>Что проверить</h2>
+    {{range .Issues}}
+    <div class="audit-row">
+      <div>
+        {{if .TransactionID}}<a href="/finance/history?transaction_id={{.TransactionID}}">Операция №{{.TransactionID}}</a>{{end}}
+        {{if .SplitID}}<span>Проводка №{{.SplitID}}</span>{{end}}
+        {{if .AccountID}}<span>Счёт №{{.AccountID}} · {{.AccountName}}</span>{{end}}
+      </div>
+      <span>{{.Problem}}</span>
+    </div>
+    {{else}}<p>На этой странице записей нет. <a href="/finance/audit">К началу списка</a></p>{{end}}
+    {{if or .Previous .Next}}
+    <nav aria-label="Страницы нарушений">
+      {{if .Previous}}<a class="btn btn-ghost" href="?page={{.Previous}}">← Назад</a>{{end}}
+      {{if .Next}}<a class="btn btn-ghost" href="?page={{.Next}}">Далее →</a>{{end}}
+    </nav>
+    {{end}}
+  </section>
+  {{end}}
+  <p>У операции должны быть списание и зачисление. В одной валюте сумма проводок должна равняться нулю. Суммы в разных валютах не складываются. Проверка не оценивает курс обмена.</p>
+</div>
+{{end}}
+{{template "footer" .}}
+{{end}}

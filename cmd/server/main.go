@@ -100,6 +100,7 @@ func main() {
 	r.HandleFunc("/finance/settings/tokens/delete", h.RequireAuth(h.APITokenDelete)).Methods("POST")
 	r.HandleFunc("/finance/import/csv", h.RequireAuth(h.FinanceImportCSV)).Methods("GET")
 
+	r.HandleFunc("/finance/audit", h.RequireAuth(h.FinanceAudit)).Methods("GET")
 	r.HandleFunc("/finance/history", h.RequireAuth(h.FinanceHistory)).Methods("GET")
 
 	// Админка
