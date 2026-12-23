@@ -7,101 +7,15 @@ import (
 	"github.com/evbogdanov/finforme/internal/accounts"
 	"github.com/evbogdanov/finforme/internal/ledger"
 	"github.com/evbogdanov/finforme/internal/models"
+	"github.com/evbogdanov/finforme/internal/reports"
 )
 
-// CategoryAmount — сумма по одному счёту-категории
-type CategoryAmount struct {
-	AccountID   int64   `json:"account_id"`
-	AccountName string  `json:"account_name"`
-	Amount      float64 `json:"amount"`
-	Currency    string  `json:"currency"`
-}
+type CategoryAmount = reports.CategoryAmount
+type PeriodReport = reports.PeriodReport
+type CurrencyPeriodTotal = reports.CurrencyPeriodTotal
 
-// PeriodReport — отчёт по доходам и расходам за период
-type PeriodReport struct {
-	From    string                `json:"from"`
-	To      string                `json:"to"`
-	Totals  []CurrencyPeriodTotal `json:"totals"`
-	Income  []CategoryAmount      `json:"income"`
-	Expense []CategoryAmount      `json:"expense"`
-}
-
-type CurrencyPeriodTotal struct {
-	Currency     string  `json:"currency"`
-	TotalIncome  float64 `json:"total_income"`
-	TotalExpense float64 `json:"total_expense"`
-	Net          float64 `json:"net"`
-}
-
-// periodReport считает доходы и расходы пользователя за период по категориям.
-// from/to — включительно (to трактуется как конец дня).
-// Используется MCP-инструментом get_report.
 func (h *Handler) periodReport(userID int64, from, to time.Time) (*PeriodReport, error) {
-	if to.Before(from) {
-		return nil, validationError("Конец периода раньше начала")
-	}
-	rows, err := h.db.Query(`
-		SELECT a.id, a.name, a.account_type, c.mnemonic, SUM(CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom)
-		FROM splits s
-		JOIN transactions t ON t.id = s.tx_id AND t.user_id = s.user_id
-		JOIN accounts a ON a.id = s.account_id AND a.user_id = s.user_id
-		JOIN commodities c ON c.id = a.commodity_id
-		WHERE s.user_id = ?
-		  AND a.account_type IN ('INCOME', 'EXPENSE')
-		  AND t.post_date >= ? AND t.post_date < ?
-		GROUP BY a.id, a.name, a.account_type, c.mnemonic
-		HAVING SUM(CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom) <> 0
-		ORDER BY ABS(SUM(CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom)) DESC
-	`, userID, from, to.AddDate(0, 0, 1))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	report := &PeriodReport{
-		From:    from.Format("2006-01-02"),
-		To:      to.Format("2006-01-02"),
-		Income:  []CategoryAmount{},
-		Expense: []CategoryAmount{},
-		Totals:  []CurrencyPeriodTotal{},
-	}
-
-	totals := make(map[string]*CurrencyPeriodTotal)
-	for rows.Next() {
-		var id int64
-		var valueNum float64
-		var name, accountType, currency string
-		if err := rows.Scan(&id, &name, &accountType, &currency, &valueNum); err != nil {
-			return nil, err
-		}
-		amount := float64(valueNum) / 100.0
-		if totals[currency] == nil {
-			totals[currency] = &CurrencyPeriodTotal{Currency: currency}
-		}
-		total := totals[currency]
-
-		switch accountType {
-		case models.AccountTypeIncome:
-			// Доход хранится отрицательным (кредит) — инвертируем в положительный
-			amount = -amount
-			report.Income = append(report.Income, CategoryAmount{
-				AccountID: id, AccountName: name, Amount: amount, Currency: currency,
-			})
-			total.TotalIncome += amount
-		case models.AccountTypeExpense:
-			report.Expense = append(report.Expense, CategoryAmount{
-				AccountID: id, AccountName: name, Amount: amount, Currency: currency,
-			})
-			total.TotalExpense += amount
-		}
-	}
-	for _, total := range totals {
-		total.Net = total.TotalIncome - total.TotalExpense
-		report.Totals = append(report.Totals, *total)
-	}
-	sort.Slice(report.Totals, func(i, j int) bool { return report.Totals[i].Currency < report.Totals[j].Currency })
-
-	return report, rows.Err()
+	return reports.Period(h.db, userID, from, to)
 }
 
 // AccountBalance — счёт с балансом и валютой (для MCP list_accounts)

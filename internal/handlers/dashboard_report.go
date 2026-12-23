@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"sort"
 	"time"
+
+	"github.com/evbogdanov/finforme/internal/reports"
 )
 
 type monthCategory struct {
@@ -168,11 +170,7 @@ func buildDashboardMonth(month, now time.Time, current, previous *PeriodReport, 
 }
 
 func (h *Handler) dashboardMonthlyReport(userID int64, month, now time.Time, query url.Values) (dashboardMonth, error) {
-	current, err := h.periodReport(userID, month, month.AddDate(0, 1, -1))
-	if err != nil {
-		return dashboardMonth{}, err
-	}
-	previous, err := h.periodReport(userID, month.AddDate(0, -1, 0), month.AddDate(0, 0, -1))
+	current, previous, err := reports.MonthComparison(h.db, userID, month, now)
 	if err != nil {
 		return dashboardMonth{}, err
 	}
