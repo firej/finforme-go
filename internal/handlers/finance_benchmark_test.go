@@ -99,10 +99,6 @@ func BenchmarkFinance100k(b *testing.B) {
 	db := h.db
 	db.SetMaxOpenConns(1)
 	seedLargeBook(b, db)
-	// Avoid measuring plans based on empty tables immediately after bulk load.
-	if _, err := db.Exec("ANALYZE TABLE transactions, splits, accounts"); err != nil {
-		b.Fatal(err)
-	}
 	store := ledger.NewStore(db)
 	start := time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(3, 0, -1)
@@ -130,6 +126,34 @@ func BenchmarkFinance100k(b *testing.B) {
 			}
 			b.ReportMetric(float64(delta)/float64(b.N), "SQL/op")
 		})
+	}
+	var input []csvimport.Row
+	for id := 90001; id <= 100000; id++ {
+		day := start.AddDate(0, 0, (id-1)*1096/100000)
+		input = append(input, csvimport.Row{Date: day.Format(time.DateOnly), AmountExact: "-1", Description: fmt.Sprintf("Purchase %d", id)})
+	}
+	preview := func(prefix string) {
+		for _, n := range []int{100, 10000} {
+			run(fmt.Sprintf("%s%d", prefix, n), func(b *testing.B) {
+				r, err := csvimport.Preview(b.Context(), db, 2, csvimport.PreviewRequest{SourceAccountID: 1, Rows: input[:n]})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(r.Items) != n {
+					b.Fatal("incomplete CSV preview")
+				}
+				for i, item := range r.Items {
+					if !item.IsDuplicate || item.ExistingTxID != int64(90001+i) || item.OtherAccountID != int64(34+i%1000) || item.Error != "" || item.PossibleDuplicate {
+						b.Fatalf("unexpected CSV match for row %d", i)
+					}
+				}
+			})
+		}
+	}
+	preview("CSVFresh")
+	// Avoid measuring plans based on empty tables immediately after bulk load.
+	if _, err := db.Exec("ANALYZE TABLE transactions, splits, accounts"); err != nil {
+		b.Fatal(err)
 	}
 	export := func(count int) {
 		run(fmt.Sprintf("Export%d", count), func(b *testing.B) {
@@ -248,31 +272,31 @@ func BenchmarkFinance100k(b *testing.B) {
 			b.Fatal("unexpected report")
 		}
 	})
-	var input []csvimport.Row
-	for id := 90001; id <= 100000; id++ {
-		day := start.AddDate(0, 0, (id-1)*1096/100000)
-		input = append(input, csvimport.Row{Date: day.Format(time.DateOnly), AmountExact: "-1", Description: fmt.Sprintf("Purchase %d", id)})
-	}
-	for _, n := range []int{100, 10000} {
-		run(fmt.Sprintf("CSV%d", n), func(b *testing.B) {
-			r, err := csvimport.Preview(b.Context(), db, 2, csvimport.PreviewRequest{SourceAccountID: 1, Rows: input[:n]})
-			if err != nil {
-				b.Fatal(err)
-			}
-			if len(r.Items) != n {
-				b.Fatal("incomplete CSV preview")
-			}
-			for i, item := range r.Items {
-				if !item.IsDuplicate || item.ExistingTxID != int64(90001+i) {
-					b.Fatalf("unexpected CSV match for row %d", i)
-				}
-			}
-		})
-	}
+	preview("CSV")
 	run("LatestReconciliation", func(b *testing.B) {
 		r, err := store.LatestReconciliation(2, 1)
 		if err != nil || r == nil || !r.Matches || r.Stale {
 			b.Fatalf("reconciliation: %+v, %v", r, err)
 		}
 	})
+
+	// Save last: these scenarios commit to this benchmark's disposable book.
+	for _, n := range []int{100, 10000} {
+		items := make([]csvimport.SaveItem, n)
+		for i, row := range input[:n] {
+			items[i] = csvimport.SaveItem{Date: row.Date, AmountExact: row.AmountExact, Description: row.Description, OtherAccountID: int64(34 + i%1000)}
+		}
+		attempt := 0
+		run(fmt.Sprintf("CSVSave%d", n), func(b *testing.B) {
+			attempt++
+			req := csvimport.SaveRequest{RequestID: fmt.Sprintf("bench-%d-%d", n, attempt), SourceAccountID: 1, Items: items}
+			result, err := csvimport.Save(db, 2, req)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if result.AlreadyImported || result.Saved != n {
+				b.Fatalf("incomplete CSV save: %+v", result)
+			}
+		})
+	}
 }

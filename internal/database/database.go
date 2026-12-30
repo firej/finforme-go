@@ -190,13 +190,23 @@ func InitDB(db *sql.DB) error {
 	}
 	db.Exec(`ALTER TABLE transactions DROP COLUMN IF EXISTS currency_id`)
 
+	// The CSV preview explicitly selects these indexes even immediately after
+	// a bulk import, before InnoDB has updated its statistics.
+	for _, q := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_splits_tx_id ON splits (tx_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_transactions_post_date ON transactions (user_id, post_date)`,
+		`CREATE INDEX IF NOT EXISTS idx_transactions_description ON transactions (user_id, description(64))`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			return fmt.Errorf("CSV preview index: %w", err)
+		}
+	}
+
 	// Создаём индексы для ускорения запросов
 	indexes := []string{
 		`CREATE INDEX IF NOT EXISTS idx_splits_account_user ON splits (account_id, user_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_splits_tx_id ON splits (tx_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_splits_user_id ON splits (user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_transactions_user_id ON transactions (user_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_transactions_post_date ON transactions (user_id, post_date)`,
 		`CREATE INDEX IF NOT EXISTS idx_accounts_user_id ON accounts (user_id)`,
 	}
 

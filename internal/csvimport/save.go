@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/ledger"
@@ -82,7 +83,17 @@ func Save(db *sql.DB, userID int64, req SaveRequest) (*SaveResult, error) {
 		return nil, err
 	}
 	srcAcc := book.source
-	saved := 0
+	// Get each real ID from the driver. Auto-increment values need not be
+	// consecutive, even within a single import transaction.
+	insert, err := tx.Prepare(`INSERT INTO transactions (user_id,post_date,enter_date,description,tags)
+ VALUES (?,?,?,?,'')`)
+	if err != nil {
+		return nil, err
+	}
+	defer insert.Close()
+	const batchSize = 90 // ten parameters per pair, below SQLite's legacy limit
+	ids := make([]int64, 0, min(batchSize, len(req.Items)))
+	postings := make([]any, 0, 10*cap(ids))
 	for i, it := range req.Items {
 		postDate, err := time.Parse("2006-01-02", it.Date)
 		if err != nil {
@@ -118,12 +129,30 @@ func Save(db *sql.DB, userID int64, req SaveRequest) (*SaveResult, error) {
 			return nil, ledger.ValidationError(fmt.Sprintf("Строка %d: %s", i+1, err))
 		}
 
-		if err := insertRow(tx, userID, req.SourceAccountID, postDate, it, valueNum, srcAcc.Fraction); err != nil {
+		res, err := insert.Exec(userID, postDate, time.Now(), it.Description)
+		if err != nil {
 			return nil, err
 		}
-		saved++
+		id, err := res.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+		postings = append(postings,
+			userID, id, srcAcc.ID, valueNum, srcAcc.Fraction,
+			userID, id, otherAcc.ID, -valueNum, srcAcc.Fraction)
+		if len(ids) == batchSize || i+1 == len(req.Items) {
+			values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", 2*len(ids)), ",")
+			if _, err := tx.Exec(`INSERT INTO splits (user_id,tx_id,account_id,value_num,value_denom) VALUES `+values, postings...); err != nil {
+				return nil, err
+			}
+			if err := ledger.RecordImportedCreations(tx, userID, ids); err != nil {
+				return nil, err
+			}
+			ids, postings = ids[:0], postings[:0]
+		}
 	}
-
+	saved := len(req.Items)
 	if _, err := tx.Exec(`INSERT INTO csv_import_batches(user_id,request_key,payload_hash,saved_count,created_at) VALUES(?,?,?,?,?)`, userID, key, payloadHash, saved, time.Now().UTC()); err != nil {
 		return nil, err
 	}
@@ -132,28 +161,4 @@ func Save(db *sql.DB, userID int64, req SaveRequest) (*SaveResult, error) {
 	}
 
 	return &SaveResult{Result: "ok", Saved: saved}, nil
-}
-
-func insertRow(tx *sql.Tx, userID, sourceID int64, postDate time.Time, it SaveItem, valueNum, fraction int64) error {
-	res, err := tx.Exec(`
-			INSERT INTO transactions (user_id, post_date, enter_date, description, tags)
-			VALUES (?, ?, ?, ?, '')
-		`, userID, postDate, time.Now(), it.Description)
-	if err != nil {
-		return err
-	}
-	txID, err := res.LastInsertId()
-	if err != nil {
-		return err
-	}
-
-	// Keep the signed source posting first, as in the original import.
-	_, err = tx.Exec(`INSERT INTO splits (user_id,tx_id,account_id,value_num,value_denom)
- VALUES (?,?,?,?,?), (?,?,?,?,?)`,
-		userID, txID, sourceID, valueNum, fraction,
-		userID, txID, it.OtherAccountID, -valueNum, fraction)
-	if err != nil {
-		return err
-	}
-	return ledger.RecordHistory(tx, userID, txID, "create", "import", nil)
 }

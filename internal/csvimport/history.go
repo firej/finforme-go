@@ -66,20 +66,30 @@ func loadHistory(ctx context.Context, db *sql.DB, userID, sourceID int64, input 
 		return history, nil
 	}
 
-	query := `SELECT t.id,t.post_date,COALESCE(t.description,''),s.account_id,s.value_num,s.value_denom
-		FROM transactions t JOIN splits s ON s.tx_id=t.id AND s.user_id=t.user_id
-		WHERE t.user_id=? AND EXISTS (SELECT 1 FROM splits own
-			WHERE own.user_id=t.user_id AND own.tx_id=t.id AND own.account_id=?)
-		AND ((t.post_date>=? AND t.post_date<?)`
-	args := []any{userID, sourceID, first.Format(time.DateOnly), ledger.EndOfDay(last)}
+	// The two ranges are disjoint: dates supply duplicate candidates, while
+	// descriptions outside the statement supply historical account suggestions.
+	// MariaDB reads candidates first and probes splits by transaction even with
+	// stale statistics. SQLite ignores the executable comments.
+	start, end := first.Format(time.DateOnly), ledger.EndOfDay(last)
+	query := `SELECT /*! STRAIGHT_JOIN */ t.id,t.post_date,COALESCE(t.description,''),s.account_id,s.value_num,s.value_denom
+		FROM (SELECT id,user_id,post_date,description FROM transactions /*! FORCE INDEX (idx_transactions_post_date) */
+			WHERE user_id=? AND post_date>=? AND post_date<?`
+	args := []any{userID, start, end}
 	if len(descriptions) > 0 {
-		query += " OR t.description IN (" + strings.TrimSuffix(strings.Repeat("?,", len(descriptions)), ",") + ")"
+		query += ` UNION ALL SELECT id,user_id,post_date,description FROM transactions /*! FORCE INDEX (idx_transactions_description) */
+			WHERE user_id=? AND (post_date<? OR post_date>=?) AND description IN (` + strings.Repeat("?,", len(descriptions)-1) + "?)"
+		args = append(args, userID, start, end)
 		for desc := range descriptions {
 			args = append(args, desc)
 		}
 	}
-	query += ") ORDER BY t.post_date DESC,t.id DESC,s.id"
-	rows, err := db.QueryContext(ctx, query, args...)
+	// A scalar lookup stops at the first source posting and avoids the
+	// full-table semijoin plan MariaDB can choose for EXISTS after bulk loads.
+	query += `) t JOIN splits s /*! FORCE INDEX (idx_splits_tx_id) */ ON s.tx_id=t.id AND s.user_id=t.user_id
+		WHERE (SELECT 1 FROM splits own /*! FORCE INDEX (idx_splits_tx_id) */
+			WHERE own.user_id=t.user_id AND own.tx_id=t.id AND own.account_id=? LIMIT 1)=1
+		ORDER BY t.post_date DESC,t.id DESC,s.id`
+	rows, err := db.QueryContext(ctx, query, append(args, sourceID)...)
 	if err != nil {
 		return history, err
 	}
@@ -103,10 +113,10 @@ func loadHistory(ctx context.Context, db *sql.DB, userID, sourceID int64, input 
 		key := matchKey{movement, description, otherID}
 		history.matches[key] = append(history.matches[key], id)
 	}
+	var txID, accountID, num, denom int64
+	var posted time.Time
+	var desc string
 	for rows.Next() {
-		var txID, accountID, num, denom int64
-		var posted time.Time
-		var desc string
 		if err := rows.Scan(&txID, &posted, &desc, &accountID, &num, &denom); err != nil {
 			return history, err
 		}
