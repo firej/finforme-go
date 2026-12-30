@@ -14,11 +14,11 @@ var (
 )
 
 // Balance checks a transaction, including postings with different denominators.
-// Its zero value is ready for use. Do not copy a Balance after adding postings.
+// Its zero value is ready for use.
 type Balance struct {
 	currency                  string
 	mixed, positive, negative bool
-	total                     big.Rat
+	total                     amount.Value
 }
 
 // AddImported also checks whether the amount can be restored without rounding.
@@ -35,8 +35,9 @@ func (b *Balance) Add(currency string, num, denom int64) error {
 	if currency == "" {
 		return errors.New("Не указана валюта счёта проводки")
 	}
-	if denom <= 0 {
-		return errors.New("знаменатель суммы должен быть положительным")
+	v, err := amount.Fraction(num, denom)
+	if err != nil {
+		return err
 	}
 	if num == 0 {
 		return nil
@@ -48,7 +49,7 @@ func (b *Balance) Add(currency string, num, denom int64) error {
 	b.negative = b.negative || num < 0
 	b.mixed = b.mixed || currency != b.currency
 	if !b.mixed {
-		b.total.Add(&b.total, big.NewRat(num, denom))
+		b.total = b.total.Add(v)
 	}
 	return nil
 }
@@ -70,5 +71,5 @@ func (b *Balance) Difference() (*big.Rat, string) {
 	if b.mixed || b.currency == "" {
 		return nil, ""
 	}
-	return new(big.Rat).Set(&b.total), b.currency
+	return b.total.Rat(), b.currency
 }

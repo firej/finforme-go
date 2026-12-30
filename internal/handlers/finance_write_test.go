@@ -26,7 +26,8 @@ func financeTestHandler(t *testing.T) *Handler {
 			`CREATE TABLE commodities(id INTEGER PRIMARY KEY, namespace TEXT, mnemonic TEXT, fullname TEXT, cusip TEXT, fraction INTEGER, quote_source TEXT, quote_tz TEXT, sign TEXT)`,
 			`INSERT INTO commodities(id,namespace,mnemonic,fullname,fraction,sign) VALUES(1,'CURRENCY','RUB','Ruble',100,'RUB'),(2,'CURRENCY','USD','Dollar',100,'USD')`,
 			`CREATE TABLE accounts(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), name TEXT, account_type TEXT, commodity_id INTEGER REFERENCES commodities(id), commodity_scu INTEGER, non_std_scu INTEGER, parent_id INTEGER REFERENCES accounts(id), code TEXT, description TEXT, hidden INTEGER DEFAULT 0, placeholder INTEGER DEFAULT 0)`,
-			`CREATE TABLE transactions(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), num TEXT, post_date DATETIME, enter_date DATETIME, description TEXT, tags TEXT, comment TEXT)`,
+			// Match MariaDB: deleted IDs must not be reused while history refers to them.
+			`CREATE TABLE transactions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER REFERENCES users(id), num TEXT, post_date DATETIME, enter_date DATETIME, description TEXT, tags TEXT, comment TEXT)`,
 			`CREATE TABLE splits(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id),tx_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE,account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,value_num BIGINT,value_denom INTEGER DEFAULT 100)`,
 			`CREATE TABLE gnucash_import_ids(user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,entity_kind TEXT,source_id TEXT,PRIMARY KEY(user_id,entity_kind,source_id))`,
 			`CREATE TABLE books(id INTEGER PRIMARY KEY,user_id INTEGER,root_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,root_template_id TEXT)`,
@@ -387,7 +388,10 @@ func TestFinanceCSVUsesTransactionConnection(t *testing.T) {
 func TestFinanceLegacyComplexEditor(t *testing.T) {
 	h := financeTestHandler(t)
 	id := complexFinanceTransaction(t, h)
-	transaction, debit, credit := h.getTransaction(2, id)
+	transaction, debit, credit, err := h.getTransaction(2, id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	data := map[string]interface{}{"Transaction": transaction, "Debit": debit, "Credit": credit, "MetadataOnly": true, "AccountID": int64(1)}
 	var html strings.Builder
 	if err := h.templates.ExecuteTemplate(&html, "finance_transaction.html", data); err != nil {

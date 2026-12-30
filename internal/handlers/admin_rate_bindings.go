@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/evbogdanov/finforme/internal/models"
+	"github.com/evbogdanov/finforme/internal/reports"
 )
 
 // A binding describes an entire (code, source) series, including future quotes.
@@ -75,7 +76,7 @@ func (h *Handler) AdminRateBindings(w http.ResponseWriter, r *http.Request) {
 			b.currencyRateBinding = submitted
 		}
 		if value, ok := new(big.Rat).SetString(rate.String); rate.Valid && ok && value.Sign() > 0 {
-			b.ExampleAmount = capitalMoney(new(big.Rat).Mul(value, big.NewRat(10000, 1)))
+			b.ExampleAmount = reports.CapitalMoney(new(big.Rat).Mul(value, big.NewRat(10000, 1)))
 		}
 		if date.Valid {
 			b.RateDate = date.Time.Format("02.01.2006")

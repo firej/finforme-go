@@ -1,10 +1,12 @@
-package handlers
+package reports
 
 import (
 	"fmt"
 	"math"
 	"math/big"
 	"strings"
+
+	"github.com/evbogdanov/finforme/internal/amount"
 )
 
 type capitalTrendPoint struct {
@@ -20,7 +22,7 @@ type capitalTrend struct {
 	HasValues             bool
 }
 
-func buildCapitalTrend(values []*big.Rat, rows []capitalHistoryRow) capitalTrend {
+func BuildCapitalTrend(values []*big.Rat, rows []CapitalHistoryRow) capitalTrend {
 	var chart capitalTrend
 	var low, high *big.Rat
 	for _, value := range values {
@@ -98,10 +100,10 @@ type expenseChart struct {
 
 // Categories are sorted by descending amount. Keep the legend short while the
 // full report below still lists every category, including net refunds.
-func buildExpenseChart(categories []monthCategory) expenseChart {
+func BuildExpenseChart(categories []MonthCategory) expenseChart {
 	const namedCategories = 5
 	chart := expenseChart{}
-	var other float64
+	var total, other amount.Value
 	for _, category := range categories {
 		if category.Amount < 0 {
 			chart.HasRefund = true
@@ -109,19 +111,20 @@ func buildExpenseChart(categories []monthCategory) expenseChart {
 		if category.Amount <= 0 {
 			continue
 		}
-		chart.Total += category.Amount
+		total = total.Add(category.value())
 		if len(chart.Segments) < namedCategories {
 			chart.Segments = append(chart.Segments, expenseSegment{Name: category.Name, URL: category.URL, Amount: category.Amount})
 		} else {
-			other += category.Amount
+			other = other.Add(category.value())
 		}
 	}
-	if other > 0 {
-		chart.Segments = append(chart.Segments, expenseSegment{Name: "Остальные", Amount: other})
+	chart.Total = total.Float64()
+	if other.Sign() > 0 {
+		chart.Segments = append(chart.Segments, expenseSegment{Name: "Остальные", Amount: other.Float64()})
 	}
-	chart.Label = formatMoneyShort(chart.Total)
+	chart.Label = FormatMoneyShort(chart.Total)
 	if chart.Total < 999.5 {
-		chart.Label = formatMoney(chart.Total)
+		chart.Label = money(total)
 	}
 	var start float64
 	for i := range chart.Segments {

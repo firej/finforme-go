@@ -1,20 +1,22 @@
-package handlers
+package mcptools
 
 import (
 	"fmt"
 	"time"
+
+	"github.com/evbogdanov/finforme/internal/ledger"
 )
 
 type currencyRatesIn struct {
 	Date string `json:"date,omitempty" jsonschema:"YYYY-MM-DD: курсы ЦБ, действовавшие на эту дату; без даты — последние курсы всех источников"`
 }
 
-func (h *Handler) historicalCurrencyRates(date string) (currencyRatesOut, error) {
+func (h Tools) historicalCurrencyRates(date string) (CurrencyRates, error) {
 	if _, err := time.Parse("2006-01-02", date); err != nil {
-		return currencyRatesOut{}, validationError("Дата курса должна быть в формате YYYY-MM-DD")
+		return CurrencyRates{}, ledger.ValidationError("Дата курса должна быть в формате YYYY-MM-DD")
 	}
-	out := currencyRatesOut{RequestedDate: date, Rates: []currencyRateOut{}}
-	rows, err := h.db.Query(`SELECT cr.code,cr.name,cr.rate,cr.source,CAST(cr.rate_date AS CHAR)
+	out := CurrencyRates{RequestedDate: date, Rates: []CurrencyRate{}}
+	rows, err := h.DB.Query(`SELECT cr.code,cr.name,cr.rate,cr.source,CAST(cr.rate_date AS CHAR)
  FROM currency_rates cr
  JOIN (SELECT code,source,MAX(rate_date) AS effective_date FROM currency_rates
  WHERE source='cbr' AND rate_date<=? GROUP BY code,source) latest
@@ -24,7 +26,7 @@ func (h *Handler) historicalCurrencyRates(date string) (currencyRatesOut, error)
 		return out, err
 	}
 	for rows.Next() {
-		var rate currencyRateOut
+		var rate CurrencyRate
 		if err = rows.Scan(&rate.Code, &rate.Name, &rate.Rate, &rate.Source, &rate.RateDate); err != nil {
 			rows.Close()
 			return out, err
@@ -39,7 +41,7 @@ func (h *Handler) historicalCurrencyRates(date string) (currencyRatesOut, error)
 	if err != nil {
 		return out, err
 	}
-	rows, err = h.db.Query(`SELECT DISTINCT code FROM currency_rates WHERE source='cbr' ORDER BY code`)
+	rows, err = h.DB.Query(`SELECT DISTINCT code FROM currency_rates WHERE source='cbr' ORDER BY code`)
 	if err != nil {
 		return out, err
 	}

@@ -1,34 +1,37 @@
-package handlers
+package csvimport
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math/big"
 	"strings"
 	"time"
+
+	"github.com/evbogdanov/finforme/internal/ledger"
 )
 
-type csvMovement struct {
+type movementKey struct {
 	date, amount string
 }
 
-type csvMatch struct {
-	csvMovement
+type matchKey struct {
+	movementKey
 	description string
 	otherID     int64
 }
 
-type csvHistory struct {
+type matchHistory struct {
 	suggestions map[string]int64
-	movements   map[csvMovement]bool
-	matches     map[csvMatch][]int64
+	movements   map[movementKey]bool
+	matches     map[matchKey][]int64
 }
 
 // A statement row can consume at most one matching transaction. Date and
 // amount alone are evidence for review, never a reason to skip a purchase.
-func (h *csvHistory) match(item *csvImportPreviewItem, units, fraction int64) {
-	movement := csvMovement{item.Date, big.NewRat(units, fraction).RatString()}
-	key := csvMatch{movement, item.Description, item.OtherAccountID}
+func (h *matchHistory) match(item *PreviewItem, units, fraction int64) {
+	movement := movementKey{item.Date, big.NewRat(units, fraction).RatString()}
+	key := matchKey{movement, item.Description, item.OtherAccountID}
 	if ids := h.matches[key]; len(ids) > 0 {
 		item.IsDuplicate = true
 		item.ExistingTxID = ids[0]
@@ -40,8 +43,8 @@ func (h *csvHistory) match(item *csvImportPreviewItem, units, fraction int64) {
 
 // Read the statement period and previous uses of its descriptions together.
 // Order newest first for category suggestions and group postings by transaction.
-func (h *Handler) csvHistory(ctx context.Context, userID, sourceID int64, input []csvImportRow) (csvHistory, error) {
-	history := csvHistory{make(map[string]int64), make(map[csvMovement]bool), make(map[csvMatch][]int64)}
+func loadHistory(ctx context.Context, db *sql.DB, userID, sourceID int64, input []Row) (matchHistory, error) {
+	history := matchHistory{make(map[string]int64), make(map[movementKey]bool), make(map[matchKey][]int64)}
 	var first, last time.Time
 	descriptions := map[string]bool{}
 	for _, r := range input {
@@ -68,7 +71,7 @@ func (h *Handler) csvHistory(ctx context.Context, userID, sourceID int64, input 
 		WHERE t.user_id=? AND EXISTS (SELECT 1 FROM splits own
 			WHERE own.user_id=t.user_id AND own.tx_id=t.id AND own.account_id=?)
 		AND ((t.post_date>=? AND t.post_date<?)`
-	args := []any{userID, sourceID, first.Format(time.DateOnly), nextDayBoundary(last)}
+	args := []any{userID, sourceID, first.Format(time.DateOnly), ledger.EndOfDay(last)}
 	if len(descriptions) > 0 {
 		query += " OR t.description IN (" + strings.TrimSuffix(strings.Repeat("?,", len(descriptions)), ",") + ")"
 		for desc := range descriptions {
@@ -76,7 +79,7 @@ func (h *Handler) csvHistory(ctx context.Context, userID, sourceID int64, input 
 		}
 	}
 	query += ") ORDER BY t.post_date DESC,t.id DESC,s.id"
-	rows, err := h.db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return history, err
 	}
@@ -89,7 +92,7 @@ func (h *Handler) csvHistory(ctx context.Context, userID, sourceID int64, input 
 		if id == 0 {
 			return
 		}
-		movement := csvMovement{date, total.RatString()}
+		movement := movementKey{date, total.RatString()}
 		history.movements[movement] = true
 		if description == "" || otherID <= 0 {
 			return
@@ -97,7 +100,7 @@ func (h *Handler) csvHistory(ctx context.Context, userID, sourceID int64, input 
 		if _, ok := history.suggestions[description]; !ok {
 			history.suggestions[description] = otherID
 		}
-		key := csvMatch{movement, description, otherID}
+		key := matchKey{movement, description, otherID}
 		history.matches[key] = append(history.matches[key], id)
 	}
 	for rows.Next() {

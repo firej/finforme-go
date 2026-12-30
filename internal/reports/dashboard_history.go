@@ -1,4 +1,4 @@
-package handlers
+package reports
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-type capitalHistoryRow struct {
+type CapitalHistoryRow struct {
 	Month, Label, ShortLabel, Year, URL, Date                string
 	Start, End, Change, BalanceChange, FXChange, ShortChange string
 	Status, StartRates, EndRates, Sign                       string
@@ -18,18 +18,18 @@ type capitalHistoryRow struct {
 	Height                                                   float64
 	change                                                   *big.Rat
 }
-type dashboardHistory struct {
+type DashboardHistory struct {
 	Currency, From, To, Start, End, Change string
 	Known, HasData                         bool
-	Rows                                   []capitalHistoryRow
+	Rows                                   []CapitalHistoryRow
 	Chart                                  capitalTrend
 }
-type capitalSnapshot struct {
+type CapitalSnapshot struct {
 	Date     time.Time
-	Holdings []capitalHolding
+	Holdings []CapitalHolding
 }
 
-func historyDates(now time.Time) []time.Time {
+func HistoryDates(now time.Time) []time.Time {
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	first := month.AddDate(0, -11, 0)
 	dates := []time.Time{first.AddDate(0, 0, -1)}
@@ -42,72 +42,61 @@ func historyDates(now time.Time) []time.Time {
 
 // One aggregation over the ledger supplies the opening balance and twelve
 // monthly changes. Do not rescan the entire transaction history for each month.
-func (h *Handler) capitalSnapshots(ctx context.Context, userID int64, dates []time.Time) ([]capitalSnapshot, bool, error) {
+func (h Dashboard) CapitalSnapshots(ctx context.Context, userID int64, dates []time.Time) ([]CapitalSnapshot, bool, error) {
+	if len(dates) == 0 {
+		return nil, false, nil
+	}
 	first := dates[0].AddDate(0, 0, 1).Format("2006-01-02")
-	rows, err := h.db.QueryContext(ctx, `SELECT
+	rows, err := h.DB.QueryContext(ctx, `SELECT
  CASE WHEN t.post_date<? THEN '' ELSE SUBSTR(CAST(t.post_date AS CHAR),1,7) END AS month_key,
  c.mnemonic,
- SUM(CASE WHEN a.account_type<>'LIABILITY' THEN CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom ELSE 0 END),
- SUM(CASE WHEN a.account_type='LIABILITY' THEN -CAST(s.value_num AS DECIMAL(65,16)) * 100.0 / s.value_denom ELSE 0 END)
+ a.account_type,s.value_num,s.value_denom
  FROM splits s JOIN accounts a ON a.id=s.account_id AND a.user_id=s.user_id
  JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id
  JOIN commodities c ON c.id=a.commodity_id
  WHERE s.user_id=? AND a.account_type IN ('ASSET','BANK','CASH','LIABILITY') AND t.post_date<?
- GROUP BY month_key,c.mnemonic ORDER BY month_key,c.mnemonic`, first, userID, dates[len(dates)-1].AddDate(0, 0, 1).Format("2006-01-02"))
+`, first, userID, dates[len(dates)-1].AddDate(0, 0, 1).Format("2006-01-02"))
 	if err != nil {
 		return nil, false, err
 	}
 	defer rows.Close()
-	periods := map[string][]capitalHolding{}
-	hasData := false
+	periods := map[string]capitalBalances{}
 	for rows.Next() {
-		var period string
-		var holding capitalHolding
-		if err := rows.Scan(&period, &holding.Currency, &holding.Assets, &holding.Debt); err != nil {
+		var period, currency, kind string
+		var n, d int64
+		if err := rows.Scan(&period, &currency, &kind, &n, &d); err != nil {
 			return nil, false, err
 		}
-		periods[period] = append(periods[period], holding)
-		hasData = true
+		if periods[period] == nil {
+			periods[period] = capitalBalances{}
+		}
+		if err := periods[period].post(currency, kind, n, d); err != nil {
+			return nil, false, err
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
-	balances := map[string]capitalHolding{}
-	snapshots := make([]capitalSnapshot, 0, len(dates))
-	add := func(a, b exactCents) (exactCents, error) {
-		return exactCents(new(big.Rat).Add(a.rat(), b.rat()).RatString()), nil
-	}
-
+	balances := capitalBalances{}
+	snapshots := make([]CapitalSnapshot, 0, len(dates))
 	for i, date := range dates {
-		period := ""
+		key := ""
 		if i > 0 {
-			period = date.Format("2006-01")
+			key = date.Format("2006-01")
 		}
-		for _, change := range periods[period] {
-			holding := balances[change.Currency]
-			holding.Currency = change.Currency
-			holding.Assets, err = add(holding.Assets, change.Assets)
-			if err != nil {
-				return nil, false, err
-			}
-			holding.Debt, err = add(holding.Debt, change.Debt)
-			if err != nil {
-				return nil, false, err
-			}
-			balances[change.Currency] = holding
+		for currency, change := range periods[key] {
+			t := balances[currency]
+			t.assets = t.assets.Add(change.assets)
+			t.debt = t.debt.Add(change.debt)
+			balances[currency] = t
 		}
-		snapshot := capitalSnapshot{Date: date}
-		for _, holding := range balances {
-			snapshot.Holdings = append(snapshot.Holdings, holding)
-		}
-		sort.Slice(snapshot.Holdings, func(i, j int) bool { return currencyLess(snapshot.Holdings[i].Currency, snapshot.Holdings[j].Currency) })
-		snapshots = append(snapshots, snapshot)
+		snapshots = append(snapshots, CapitalSnapshot{Date: date, Holdings: balances.holdings()})
 	}
-	return snapshots, hasData, nil
+	return snapshots, len(periods) > 0, nil
 }
 
-func (h *Handler) capitalQuoteHistory(ctx context.Context, dates []time.Time) ([]capitalQuote, error) {
-	rows, err := h.db.QueryContext(ctx, `SELECT base.mnemonic,quote.mnemonic,r.code,r.source,r.rate,r.rate_date
+func (h Dashboard) CapitalQuoteHistory(ctx context.Context, dates []time.Time) ([]CapitalQuote, error) {
+	rows, err := h.DB.QueryContext(ctx, `SELECT base.mnemonic,quote.mnemonic,r.code,r.source,r.rate,r.rate_date
  FROM currency_rate_bindings b JOIN commodities base ON base.id=b.base_commodity_id
  JOIN commodities quote ON quote.id=b.quote_commodity_id
  JOIN currency_rates r ON r.code=b.code AND r.source=b.source
@@ -116,9 +105,9 @@ func (h *Handler) capitalQuoteHistory(ctx context.Context, dates []time.Time) ([
 		return nil, err
 	}
 	defer rows.Close()
-	quotes := []capitalQuote{}
+	quotes := []CapitalQuote{}
 	for rows.Next() {
-		var q capitalQuote
+		var q CapitalQuote
 		var date time.Time
 		if err := rows.Scan(&q.Base, &q.Quote, &q.Code, &q.Source, &q.Rate, &date); err != nil {
 			return nil, err
@@ -131,12 +120,12 @@ func (h *Handler) capitalQuoteHistory(ctx context.Context, dates []time.Time) ([
 
 // Keep each source fixed across all months. Otherwise the arrival of a Blue
 // quote after an official quote could masquerade as capital growth.
-func pinHistorySources(history []capitalQuote, end time.Time, query url.Values) url.Values {
+func pinHistorySources(history []CapitalQuote, end time.Time, query url.Values) url.Values {
 	pinned := url.Values{}
 	for key, values := range query {
 		pinned[key] = append([]string(nil), values...)
 	}
-	preferred := map[string]capitalQuote{}
+	preferred := map[string]CapitalQuote{}
 	for _, quote := range history {
 		if quote.Date > end.Format("2006-01-02") {
 			continue
@@ -155,8 +144,8 @@ func pinHistorySources(history []capitalQuote, end time.Time, query url.Values) 
 	return pinned
 }
 
-func historyQuotesAt(history []capitalQuote, date time.Time, query url.Values) []capitalQuote {
-	latest := map[string]capitalQuote{}
+func HistoryQuotesAt(history []CapitalQuote, date time.Time, query url.Values) []CapitalQuote {
+	latest := map[string]CapitalQuote{}
 	end, start := date.Format("2006-01-02"), date.AddDate(0, 0, -14).Format("2006-01-02")
 	for _, q := range history {
 		if q.Date > end || q.Date < start {
@@ -166,7 +155,7 @@ func historyQuotesAt(history []capitalQuote, date time.Time, query url.Values) [
 			latest[q.key()] = q
 		}
 	}
-	result := []capitalQuote{}
+	result := []CapitalQuote{}
 	for _, q := range latest {
 		// A missing/invalid quote must not revive an older point or silently use
 		// another source selected on a different date.
@@ -182,9 +171,10 @@ func historyQuotesAt(history []capitalQuote, date time.Time, query url.Values) [
 	sort.Slice(result, func(i, j int) bool { return result[i].key() < result[j].key() })
 	return result
 }
-func historyValuation(holdings []capitalHolding, quotes []capitalQuote, base string, date time.Time, query url.Values) dashboardCapital {
+
+func historyValuation(holdings []CapitalHolding, quotes []CapitalQuote, base string, date time.Time, query url.Values) dashboardCapital {
 	// Pin the unit even if the historical quote graph no longer contains it.
-	copy := append([]capitalHolding(nil), holdings...)
+	copy := append([]CapitalHolding(nil), holdings...)
 	found := false
 	for _, h := range copy {
 		if h.Currency == base {
@@ -193,17 +183,19 @@ func historyValuation(holdings []capitalHolding, quotes []capitalQuote, base str
 		}
 	}
 	if !found {
-		copy = append(copy, capitalHolding{Currency: base})
+		copy = append(copy, CapitalHolding{Currency: base})
 	}
-	return buildDashboardCapital(copy, quotes, base, date, query)
+	return BuildDashboardCapital(copy, quotes, base, date, query)
 }
+
 func signedCapitalMoney(value *big.Rat) string {
 	prefix := ""
 	if value.Sign() > 0 {
 		prefix = "+"
 	}
-	return prefix + capitalMoney(value)
+	return prefix + CapitalMoney(value)
 }
+
 func historicalRates(capital dashboardCapital) string {
 	labels := []string{}
 	for _, choice := range capital.Rates {
@@ -221,8 +213,9 @@ func historicalRates(capital dashboardCapital) string {
 	}
 	return strings.Join(labels, "; ")
 }
-func buildCapitalHistory(snapshots []capitalSnapshot, history []capitalQuote, base, selectedMonth string, query url.Values) dashboardHistory {
-	result := dashboardHistory{Currency: base, Start: "—", End: "—", Change: "—"}
+
+func BuildCapitalHistory(snapshots []CapitalSnapshot, history []CapitalQuote, base, selectedMonth string, query url.Values) DashboardHistory {
+	result := DashboardHistory{Currency: base, Start: "—", End: "—", Change: "—"}
 	if len(snapshots) < 2 {
 		return result
 	}
@@ -231,9 +224,9 @@ func buildCapitalHistory(snapshots []capitalSnapshot, history []capitalQuote, ba
 	result.To = snapshots[len(snapshots)-1].Date.Format("02.01.2006")
 	values := make([]dashboardCapital, len(snapshots))
 	closingValues := make([]*big.Rat, len(snapshots)-1)
-	quotes := make([][]capitalQuote, len(snapshots))
+	quotes := make([][]CapitalQuote, len(snapshots))
 	for i, snapshot := range snapshots {
-		quotes[i] = historyQuotesAt(history, snapshot.Date, query)
+		quotes[i] = HistoryQuotesAt(history, snapshot.Date, query)
 		values[i] = historyValuation(snapshot.Holdings, quotes[i], base, snapshot.Date, query)
 	}
 	first, last := values[0], values[len(values)-1]
@@ -259,7 +252,7 @@ func buildCapitalHistory(snapshots []capitalSnapshot, history []capitalQuote, ba
 		}
 		params.Set("month", month)
 		params.Set("currency", base)
-		row := capitalHistoryRow{Month: month, Label: monthLabel(date), ShortLabel: names[date.Month()-1], Year: date.Format("2006"), Date: date.Format("02.01.2006"), URL: "/?" + params.Encode() + "#monthly-report", Selected: month == selectedMonth, Current: i == len(snapshots)-1, Start: "—", End: "—", Change: "—", ShortChange: "—", BalanceChange: "—", FXChange: "—", Sign: "missing"}
+		row := CapitalHistoryRow{Month: month, Label: monthLabel(date), ShortLabel: names[date.Month()-1], Year: date.Format("2006"), Date: date.Format("02.01.2006"), URL: "/?" + params.Encode() + "#monthly-report", Selected: month == selectedMonth, Current: i == len(snapshots)-1, Start: "—", End: "—", Change: "—", ShortChange: "—", BalanceChange: "—", FXChange: "—", Sign: "missing"}
 		if len(opening.Missing) == 0 {
 			row.Start = opening.Net
 		} else {
@@ -285,9 +278,9 @@ func buildCapitalHistory(snapshots []capitalSnapshot, history []capitalQuote, ba
 				row.Sign = "negative"
 			}
 			approximate, _ := new(big.Rat).Quo(row.change, big.NewRat(100, 1)).Float64()
-			row.ShortChange = formatMoneyShort(approximate)
+			row.ShortChange = FormatMoneyShort(approximate)
 			if approximate != 0 && math.Abs(approximate) < 1 {
-				row.ShortChange = capitalMoney(row.change)
+				row.ShortChange = CapitalMoney(row.change)
 			}
 			if row.change.Sign() > 0 {
 				row.ShortChange = "+" + row.ShortChange
@@ -318,20 +311,21 @@ func buildCapitalHistory(snapshots []capitalSnapshot, history []capitalQuote, ba
 			}
 		}
 	}
-	result.Chart = buildCapitalTrend(closingValues, result.Rows)
+	result.Chart = BuildCapitalTrend(closingValues, result.Rows)
 	return result
 }
-func (h *Handler) dashboardCapitalHistory(ctx context.Context, userID int64, now time.Time, base, selectedMonth string, query url.Values) (dashboardHistory, error) {
-	dates := historyDates(now)
-	snapshots, hasData, err := h.capitalSnapshots(ctx, userID, dates)
+
+func (h Dashboard) CapitalHistory(ctx context.Context, userID int64, now time.Time, base, selectedMonth string, query url.Values) (DashboardHistory, error) {
+	dates := HistoryDates(now)
+	snapshots, hasData, err := h.CapitalSnapshots(ctx, userID, dates)
 	if err != nil {
-		return dashboardHistory{}, err
+		return DashboardHistory{}, err
 	}
-	quotes, err := h.capitalQuoteHistory(ctx, dates)
+	quotes, err := h.CapitalQuoteHistory(ctx, dates)
 	if err != nil {
-		return dashboardHistory{}, err
+		return DashboardHistory{}, err
 	}
-	report := buildCapitalHistory(snapshots, quotes, base, selectedMonth, query)
+	report := BuildCapitalHistory(snapshots, quotes, base, selectedMonth, query)
 	report.HasData = hasData
 	return report, nil
 }

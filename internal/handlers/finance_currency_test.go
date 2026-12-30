@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/evbogdanov/finforme/internal/csvimport"
 	"github.com/evbogdanov/finforme/internal/models"
 	"github.com/gorilla/mux"
 )
@@ -153,6 +154,12 @@ func TestFinanceAccountViewBalances(t *testing.T) {
 	}
 }
 
+type csvImportRow = csvimport.Row
+type csvImportPreviewReq = csvimport.PreviewRequest
+type csvImportPreviewItem = csvimport.PreviewItem
+type csvImportSaveReq = csvimport.SaveRequest
+type csvImportSaveItem = csvimport.SaveItem
+
 func currencyPreview(t *testing.T, h *Handler, source int64, rows []csvImportRow) map[string]json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(csvImportPreviewReq{SourceAccountID: source, Rows: rows})
@@ -226,17 +233,19 @@ func TestFinanceCurrencyCSVImbalance(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 	}
-	book, err := loadCSVAccounts(h.db, 2, 3)
-	if err != nil || book.imbalance.ID == 0 || book.imbalance.CommodityID != 2 || len(book.accounts) != 6 {
-		t.Fatalf("saved fallback: %+v %v", book.imbalance, err)
+	if err := h.db.QueryRow("SELECT COUNT(*) FROM accounts WHERE user_id=2").Scan(&count); err != nil || count != 6 {
+		t.Fatalf("expected one new account: %d %v", count, err)
+	}
+	if err := h.db.QueryRow("SELECT id FROM accounts WHERE user_id=2 AND commodity_id=2 AND name='Дисбаланс-USD'").Scan(&id); err != nil || id == 0 {
+		t.Fatalf("saved fallback: %d %v", id, err)
 	}
 	items = nil
 	result = currencyPreview(t, h, 3, []csvImportRow{{Date: "2026-09-07", Amount: -20}})
-	if err := json.Unmarshal(result["items"], &items); err != nil || len(items) != 1 || items[0].OtherAccountID != book.imbalance.ID || items[0].UseImbalance {
+	if err := json.Unmarshal(result["items"], &items); err != nil || len(items) != 1 || items[0].OtherAccountID != id || items[0].UseImbalance {
 		t.Fatalf("existing fallback not reused: %s %v", result, err)
 	}
-	book, err = loadCSVAccounts(h.db, 2, 1)
-	if err != nil || book.imbalance.ID != 4 {
+	result = currencyPreview(t, h, 1, nil)
+	if err := json.Unmarshal(result["imbalance_account_id"], &id); err != nil || id != 4 {
 		t.Fatal("existing RUB imbalance not reused", err)
 	}
 }

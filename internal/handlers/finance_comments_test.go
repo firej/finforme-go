@@ -36,14 +36,20 @@ func TestFinanceTransactionComments(t *testing.T) {
 	id := result.ID
 	assertComment := func(want string) {
 		t.Helper()
-		tx, _, _ := h.getTransaction(2, id)
+		tx, _, _, err := h.getTransaction(2, id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if tx == nil || tx.Comment != want || tx.Description != "Покупка" {
 			t.Fatalf("transaction: %+v", tx)
 		}
 	}
 	assertComment(comment)
 	for _, name := range []string{"finance_transaction.html", "finance_transaction_modal_form.html"} {
-		tx, debit, credit := h.getTransaction(2, id)
+		tx, debit, credit, err := h.getTransaction(2, id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var out strings.Builder
 		data := map[string]any{"Transaction": tx, "Debit": debit, "Credit": credit, "MetadataOnly": true, "AccountID": int64(1)}
 		if err := h.templates.ExecuteTemplate(&out, name, data); err != nil {
@@ -257,7 +263,10 @@ func TestFinanceCommentMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tx, _, _ := h.getTransaction(2, id)
+	tx, _, _, err := h.getTransaction(2, id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if tx == nil || tx.Description != "Purchase" || tx.Comment != "" || !reflect.DeepEqual(before, splitSnapshot(t, h, id)) {
 		t.Fatalf("migration changed operation: %+v", tx)
 	}

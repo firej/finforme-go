@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/evbogdanov/finforme/internal/amount"
 )
 
 // Commodity представляет валюту
@@ -21,6 +23,7 @@ type Commodity struct {
 
 // Account представляет счет
 type Account struct {
+	exactBalance amount.Value
 	ID           int64      `json:"id"`
 	UserID       int64      `json:"user_id"`
 	Name         string     `json:"name"`
@@ -118,13 +121,22 @@ type CurrencyBalance struct {
 	Amount   float64 `json:"amount"`
 }
 
+// SetBalance keeps the public numeric field compatible with existing templates and JSON.
+func (a *Account) SetBalance(v amount.Value) { a.exactBalance = v; a.Balance = v.Float64() }
+func (a *Account) ExactBalance() amount.Value {
+	if a.exactBalance.Sign() == 0 && a.Balance != 0 {
+		return amount.Legacy(a.Balance)
+	}
+	return a.exactBalance
+}
+
 // GetBalance returns the account's own balance, without mixing descendant currencies.
 func (a *Account) GetBalance() float64 { return a.Balance }
 
 // GetBalances sums this account and its descendants by currency without caching
 // or mutating Balance. Hidden accounts still contribute to financial totals.
 func (a *Account) GetBalances() []CurrencyBalance {
-	totals := make(map[string]float64)
+	totals := make(map[string]amount.Value)
 	var visit func(*Account)
 	visit = func(acc *Account) {
 		currency := acc.Currency
@@ -132,7 +144,7 @@ func (a *Account) GetBalances() []CurrencyBalance {
 			currency = fmt.Sprintf("Валюта #%d", acc.CommodityID)
 		}
 		if len(acc.Childs) == 0 || acc.Balance != 0 {
-			totals[currency] += acc.Balance
+			totals[currency] = totals[currency].Add(acc.ExactBalance())
 		}
 		for _, child := range acc.Childs {
 			visit(child)
@@ -146,7 +158,7 @@ func (a *Account) GetBalances() []CurrencyBalance {
 	sort.Strings(keys)
 	result := make([]CurrencyBalance, 0, len(keys))
 	for _, c := range keys {
-		result = append(result, CurrencyBalance{Currency: c, Amount: totals[c]})
+		result = append(result, CurrencyBalance{Currency: c, Amount: totals[c].Float64()})
 	}
 	return result
 }

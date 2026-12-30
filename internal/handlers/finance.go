@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/accounts"
-	"github.com/evbogdanov/finforme/internal/amount"
 	"github.com/evbogdanov/finforme/internal/gnucash"
 	"github.com/evbogdanov/finforme/internal/models"
+	"github.com/evbogdanov/finforme/internal/reports"
 	"github.com/gorilla/mux"
 )
 
@@ -289,7 +289,12 @@ func (h *Handler) FinanceTransaction(w http.ResponseWriter, r *http.Request) {
 
 	if txIDStr != "" {
 		txID, _ := strconv.ParseInt(txIDStr, 10, 64)
-		transaction, debit, credit = h.getTransaction(userID, txID)
+		var err error
+		transaction, debit, credit, err = h.getTransaction(userID, txID)
+		if err != nil {
+			http.Error(w, "Не удалось загрузить операцию", http.StatusInternalServerError)
+			return
+		}
 		if transaction == nil {
 			h.NotFound(w, r)
 			return
@@ -332,12 +337,12 @@ func (h *Handler) FinanceTransactionsByTag(w http.ResponseWriter, r *http.Reques
 	tag = strings.TrimSpace(tag)
 
 	rows, err := h.db.Query(`
-		SELECT t.id, t.description, COALESCE(t.comment,''), t.post_date, t.tags,
+		SELECT t.id, COALESCE(t.description,''), COALESCE(t.comment,''), t.post_date, COALESCE(t.tags,''),
 		       a.id, a.name, a.account_type, a.commodity_id,
 		       s.id, s.value_num, s.value_denom
 		FROM transactions t
-		LEFT JOIN splits s ON t.id = s.tx_id
-		LEFT JOIN accounts a ON s.account_id = a.id
+		LEFT JOIN splits s ON t.id = s.tx_id AND s.user_id = t.user_id
+		LEFT JOIN accounts a ON s.account_id = a.id AND a.user_id = s.user_id
 		WHERE t.user_id = ? AND INSTR(t.tags, ?) > 0
 		ORDER BY t.post_date DESC, t.id DESC
 	`, userID, tag)
@@ -357,8 +362,11 @@ func (h *Handler) FinanceTransactionsByTag(w http.ResponseWriter, r *http.Reques
 		var postDate time.Time
 		var commodityID int64
 
-		rows.Scan(&txID, &description, &comment, &postDate, &tags, &accountID, &accountName,
-			&accountType, &commodityID, &splitID, &valueNum, &valueDenom)
+		if err := rows.Scan(&txID, &description, &comment, &postDate, &tags, &accountID, &accountName,
+			&accountType, &commodityID, &splitID, &valueNum, &valueDenom); err != nil || valueDenom <= 0 {
+			http.Error(w, "Не удалось загрузить операции", http.StatusInternalServerError)
+			return
+		}
 
 		if !hasTransactionTag(tags, tag) {
 			continue
@@ -386,6 +394,10 @@ func (h *Handler) FinanceTransactionsByTag(w http.ResponseWriter, r *http.Reques
 		transactionsMap[txID]["splits"] = append(splits, split)
 	}
 
+	if err := rows.Err(); err != nil {
+		http.Error(w, "Не удалось загрузить операции", http.StatusInternalServerError)
+		return
+	}
 	data := h.pageData(userID, "transactions")
 	data["Title"] = fmt.Sprintf("Транзакции с тегом: %s", tag)
 	data["Tag"] = tag
@@ -487,27 +499,28 @@ func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 // renderDashboard — общая логика рендеринга дашборда (используется Index и Dashboard)
 func (h *Handler) renderDashboard(w http.ResponseWriter, r *http.Request, userID int64) {
 	now := time.Now()
-	month, err := reportMonth(r.URL.Query().Get("month"), now)
+	dashboard := reports.Dashboard{DB: h.db}
+	month, err := reports.ReportMonth(r.URL.Query().Get("month"), now)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	report, err := h.dashboardMonthlyReport(userID, month, now, r.URL.Query())
+	report, err := dashboard.MonthlyReport(userID, month, now, r.URL.Query())
 	if err != nil {
 		http.Error(w, "Не удалось загрузить отчёт", http.StatusInternalServerError)
 		return
 	}
-	holdings, err := h.capitalHoldings(r.Context(), userID, now)
+	holdings, err := dashboard.CapitalHoldings(r.Context(), userID, now)
 	if err != nil {
 		http.Error(w, "Не удалось загрузить остатки", http.StatusInternalServerError)
 		return
 	}
-	quotes, err := h.capitalQuotes(r.Context(), now)
+	quotes, err := dashboard.CapitalQuotes(r.Context(), now)
 	if err != nil {
 		http.Error(w, "Не удалось загрузить курсы", http.StatusInternalServerError)
 		return
 	}
-	capital := buildDashboardCapital(holdings, quotes, r.URL.Query().Get("currency"), now, r.URL.Query())
+	capital := reports.BuildDashboardCapital(holdings, quotes, r.URL.Query().Get("currency"), now, r.URL.Query())
 	historyQuery := r.URL.Query()
 	for _, choice := range capital.Rates {
 		if historyQuery.Get(choice.Name) != "" {
@@ -519,7 +532,7 @@ func (h *Handler) renderDashboard(w http.ResponseWriter, r *http.Request, userID
 			}
 		}
 	}
-	history, err := h.dashboardCapitalHistory(r.Context(), userID, now, capital.Currency, month.Format("2006-01"), historyQuery)
+	history, err := dashboard.CapitalHistory(r.Context(), userID, now, capital.Currency, month.Format("2006-01"), historyQuery)
 	if err != nil {
 		http.Error(w, "Не удалось загрузить динамику капитала", http.StatusInternalServerError)
 		return
@@ -538,108 +551,14 @@ func (h *Handler) renderDashboard(w http.ResponseWriter, r *http.Request, userID
 	}
 	data["TopAccounts"] = topAccounts
 
-	// Последние 8 транзакций пользователя
-	recentRows, err := h.db.Query(`
-		SELECT DISTINCT t.id, t.description, DATE_FORMAT(t.post_date, '%Y-%m-%d') AS post_date,
-		       CAST(s.value_num AS DECIMAL(65,16)) * 1.0 / s.value_denom AS amount,
-		       a.name AS account_name, a.account_type, c.mnemonic
-		FROM transactions t
-		JOIN splits s ON s.tx_id = t.id
-		JOIN accounts a ON a.id = s.account_id
-		JOIN commodities c ON c.id = a.commodity_id
-		WHERE t.user_id = ?
-		  AND a.account_type NOT IN ('ROOT','EQUITY')
-		  AND s.value_num > 0
-		ORDER BY t.post_date DESC, t.id DESC
-		LIMIT 8
-	`, userID)
-	var recentTx []map[string]interface{}
-	if err == nil {
-		defer recentRows.Close()
-		for recentRows.Next() {
-			var txID int64
-			var description, postDate, accountName, accountType, currency string
-			var amount float64
-			if err := recentRows.Scan(&txID, &description, &postDate, &amount, &accountName, &accountType, &currency); err != nil {
-				continue
-			}
-			if description == "" {
-				description = "—"
-			}
-			recentTx = append(recentTx, map[string]interface{}{
-				"ID":          txID,
-				"Description": description,
-				"PostDate":    postDate,
-				"Amount":      amount,
-				"Currency":    currency,
-				"AccountName": accountName,
-				"AccountType": accountType,
-			})
-		}
+	recentTx, err := dashboard.RecentTransactions(r.Context(), userID, now)
+	if err != nil {
+		http.Error(w, "Не удалось загрузить последние операции", http.StatusInternalServerError)
+		return
 	}
 	data["RecentTransactions"] = recentTx
 
 	h.renderTemplate(w, "index.html", data)
-}
-
-func (h *Handler) getTransaction(userID, txID int64) (*models.Transaction, []map[string]interface{}, []map[string]interface{}) {
-	var tx models.Transaction
-	err := h.db.QueryRow(`
-		SELECT id, COALESCE(description,''), post_date, enter_date, COALESCE(tags,''), COALESCE(comment,'')
-		FROM transactions WHERE id = ? AND user_id = ?
-	`, txID, userID).Scan(&tx.ID, &tx.Description, &tx.PostDate, &tx.EnterDate, &tx.Tags, &tx.Comment)
-
-	if err != nil {
-		return nil, nil, nil
-	}
-
-	rows, err := h.db.Query(`
-		SELECT s.id, s.account_id, s.value_num, s.value_denom, a.name,
-		       a.commodity_id, COALESCE(c.sign, ''), COALESCE(c.mnemonic, '')
-		FROM splits s
-		LEFT JOIN accounts a ON s.account_id = a.id AND s.user_id = a.user_id
-		LEFT JOIN commodities c ON a.commodity_id = c.id
-		WHERE s.tx_id = ? AND s.user_id = ?
-	`, txID, userID)
-
-	if err != nil {
-		return &tx, nil, nil
-	}
-	defer rows.Close()
-
-	debit := []map[string]interface{}{}
-	credit := []map[string]interface{}{}
-
-	for rows.Next() {
-		var splitID, accountID, valueNum, valueDenom, commodityID int64
-		var accountName, commoditySign, commodityMnemonic string
-
-		rows.Scan(&splitID, &accountID, &valueNum, &valueDenom, &accountName,
-			&commodityID, &commoditySign, &commodityMnemonic)
-
-		value := float64(valueNum) / float64(valueDenom)
-		split := map[string]interface{}{
-			"id":           splitID,
-			"account_id":   accountID,
-			"account_name": accountName,
-			"value":        value,
-			"value_exact":  amount.Decimal(valueNum, valueDenom),
-			"value_num":    valueNum, "value_denom": valueDenom,
-			"commodity_id":       commodityID,
-			"commodity_sign":     commoditySign,
-			"commodity_mnemonic": commodityMnemonic,
-		}
-
-		if value < 0 {
-			split["value"] = -value
-			split["value_exact"] = strings.TrimPrefix(amount.Decimal(valueNum, valueDenom), "-")
-			credit = append(credit, split)
-		} else {
-			debit = append(debit, split)
-		}
-	}
-
-	return &tx, debit, credit
 }
 
 // APIAccountsGet - получение списка счетов (API)
@@ -756,154 +675,12 @@ func (h *Handler) APITransactionsGet(w http.ResponseWriter, r *http.Request) {
 
 	transactions, err := h.listTransactions(userID, f)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Не удалось загрузить операции", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(transactions)
-}
-
-// txListFilter — фильтры списка транзакций
-type txListFilter struct {
-	AccountID int64     // 0 — все счета
-	From      time.Time // zero — без нижней границы
-	To        time.Time // zero — без верхней границы (дата включительно)
-	Tag       string
-	Search    string
-	Limit     int // по умолчанию 50, максимум 500
-	Offset    int
-}
-
-// listTransactions возвращает транзакции пользователя со сплитами (новые сверху).
-// Используется API и MCP-инструментами.
-func (h *Handler) listTransactions(userID int64, f txListFilter) ([]map[string]interface{}, error) {
-	if f.Limit <= 0 {
-		f.Limit = 50
-	}
-	if f.Limit > 500 {
-		f.Limit = 500
-	}
-	if f.Offset < 0 {
-		f.Offset = 0
-	}
-
-	// Сначала отбираем ID транзакций по фильтрам
-	query := `SELECT DISTINCT t.id, t.post_date FROM transactions t`
-	args := []interface{}{}
-	if f.AccountID != 0 {
-		query += ` JOIN splits fs ON fs.tx_id = t.id AND fs.account_id = ?`
-		args = append(args, f.AccountID)
-	}
-	query += ` WHERE t.user_id = ?`
-	args = append(args, userID)
-	if !f.From.IsZero() {
-		query += ` AND t.post_date >= ?`
-		args = append(args, f.From)
-	}
-	if !f.To.IsZero() {
-		query += ` AND t.post_date < ?`
-		args = append(args, f.To.AddDate(0, 0, 1))
-	}
-	if f.Tag != "" {
-		query += ` AND t.tags LIKE ?`
-		args = append(args, "%"+f.Tag+"%")
-	}
-	if f.Search != "" {
-		query += ` AND t.description LIKE ?`
-		args = append(args, "%"+f.Search+"%")
-	}
-	query += ` ORDER BY t.post_date DESC, t.id DESC LIMIT ? OFFSET ?`
-	args = append(args, f.Limit, f.Offset)
-
-	rows, err := h.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	txIDs := make([]int64, 0)
-	for rows.Next() {
-		var id int64
-		var postDate time.Time
-		if err := rows.Scan(&id, &postDate); err != nil {
-			continue
-		}
-		txIDs = append(txIDs, id)
-	}
-	if len(txIDs) == 0 {
-		return []map[string]interface{}{}, nil
-	}
-
-	// Загружаем отобранные транзакции вместе со сплитами
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(txIDs)), ",")
-	splitArgs := make([]interface{}, 0, len(txIDs)+1)
-	splitArgs = append(splitArgs, userID)
-	for _, id := range txIDs {
-		splitArgs = append(splitArgs, id)
-	}
-	splitRows, err := h.db.Query(fmt.Sprintf(`
-		SELECT t.id, t.description, COALESCE(t.comment,''), t.post_date, t.tags,
-		       s.account_id, COALESCE(a.name, ''), s.value_num, s.value_denom,
-		       COALESCE(c.mnemonic, '')
-		FROM transactions t
-		JOIN splits s ON s.tx_id = t.id
-		LEFT JOIN accounts a ON a.id = s.account_id
-		LEFT JOIN commodities c ON c.id = a.commodity_id
-		WHERE t.user_id = ? AND t.id IN (%s)
-	`, placeholders), splitArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer splitRows.Close()
-
-	txMap := make(map[int64]map[string]interface{}, len(txIDs))
-	for splitRows.Next() {
-		var txID, accountID, valueNum, valueDenom int64
-		var description, comment, tags, accountName, currency string
-		var postDate time.Time
-
-		if err := splitRows.Scan(&txID, &description, &comment, &postDate, &tags,
-			&accountID, &accountName, &valueNum, &valueDenom, &currency); err != nil {
-			continue
-		}
-
-		if _, exists := txMap[txID]; !exists {
-			tagList := make([]string, 0)
-			for _, t := range strings.Split(tags, ",") {
-				if t = strings.TrimSpace(t); t != "" {
-					tagList = append(tagList, t)
-				}
-			}
-			txMap[txID] = map[string]interface{}{
-				"id":          txID,
-				"date":        postDate.Format("2006-01-02"),
-				"time":        postDate.Format("15:04:05"),
-				"description": description,
-				"comment":     comment,
-				"tags":        tagList,
-				"splits":      []map[string]interface{}{},
-			}
-		}
-
-		split := map[string]interface{}{
-			"account_id":   accountID,
-			"account_name": accountName,
-			"amount":       float64(valueNum) / float64(valueDenom),
-			"amount_exact": amount.Decimal(valueNum, valueDenom), "value_num": valueNum, "value_denom": valueDenom,
-			"currency": currency,
-		}
-		txMap[txID]["splits"] = append(txMap[txID]["splits"].([]map[string]interface{}), split)
-	}
-
-	// Возвращаем в порядке исходной выборки
-	result := make([]map[string]interface{}, 0, len(txIDs))
-	for _, id := range txIDs {
-		if tx, ok := txMap[id]; ok {
-			result = append(result, tx)
-		}
-	}
-	return result, nil
 }
 
 func (h *Handler) APITransactionSave(w http.ResponseWriter, r *http.Request) {
@@ -1522,7 +1299,12 @@ func (h *Handler) APITransactionFormGet(w http.ResponseWriter, r *http.Request) 
 
 	if txIDStr != "" && txIDStr != "0" {
 		txID, _ := strconv.ParseInt(txIDStr, 10, 64)
-		transaction, debit, credit = h.getTransaction(userID, txID)
+		var err error
+		transaction, debit, credit, err = h.getTransaction(userID, txID)
+		if err != nil {
+			http.Error(w, "Не удалось загрузить операцию", http.StatusInternalServerError)
+			return
+		}
 		if transaction == nil {
 			h.NotFound(w, r)
 			return

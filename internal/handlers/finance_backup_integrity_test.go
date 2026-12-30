@@ -96,12 +96,12 @@ func TestFinanceBackupPostingIntegrity(t *testing.T) {
 	}
 	for name, splits := range map[string][]backupSplit{
 		"empty":              nil,
-		"single":             {{1, -1, 1}},
-		"subunit difference": {{1, -1, 1}, {2, 99999999, 100000000}},
-		"one-sided FX":       {{1, -1, 1}, {3, -100, 1}},
-		"zero FX leg":        {{1, -1, 1}, {2, 2, 1}, {3, 0, 1}},
-		"container":          {{1, -1, 1}, {6, 1, 1}},
-		"large amounts":      {{1, -9007199254740991, 1}, {2, 9007199254740991, 1}, {4, 1, 100000000}},
+		"single":             {{AccountID: 1, ValueNum: -1, ValueDenom: 1}},
+		"subunit difference": {{AccountID: 1, ValueNum: -1, ValueDenom: 1}, {AccountID: 2, ValueNum: 99999999, ValueDenom: 100000000}},
+		"one-sided FX":       {{AccountID: 1, ValueNum: -1, ValueDenom: 1}, {AccountID: 3, ValueNum: -100, ValueDenom: 1}},
+		"zero FX leg":        {{AccountID: 1, ValueNum: -1, ValueDenom: 1}, {AccountID: 2, ValueNum: 2, ValueDenom: 1}, {AccountID: 3, ValueNum: 0, ValueDenom: 1}},
+		"container":          {{AccountID: 1, ValueNum: -1, ValueDenom: 1}, {AccountID: 6, ValueNum: 1, ValueDenom: 1}},
+		"large amounts":      {{AccountID: 1, ValueNum: -9007199254740991, ValueDenom: 1}, {AccountID: 2, ValueNum: 9007199254740991, ValueDenom: 1}, {AccountID: 4, ValueNum: 1, ValueDenom: 100000000}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			input := *before
@@ -123,7 +123,7 @@ func TestFinanceBackupPostingIntegrity(t *testing.T) {
 			}
 		})
 	}
-	before.Transactions[0].Splits = []backupSplit{{1, -1, 1}, {2, 3, 10}, {4, 70, 100}}
+	before.Transactions[0].Splits = []backupSplit{{AccountID: 1, ValueNum: -1, ValueDenom: 1}, {AccountID: 2, ValueNum: 3, ValueDenom: 10}, {AccountID: 4, ValueNum: 70, ValueDenom: 100}}
 	clearFinanceForTest(t, h, 2)
 	if _, err := h.restoreBackup(2, before, ""); err != nil {
 		t.Fatalf("balanced multi-split with different denominators: %v", err)

@@ -1,13 +1,15 @@
-package handlers
+package backup
 
 import (
 	"database/sql"
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/evbogdanov/finforme/internal/ledger"
 )
 
-type backupCommodity struct {
+type Commodity struct {
 	Namespace   string `json:"namespace"`
 	Mnemonic    string `json:"mnemonic"`
 	Fullname    string `json:"fullname"`
@@ -20,19 +22,20 @@ type backupCommodity struct {
 
 const backupCurrencyColumns = `COALESCE(namespace,'CURRENCY'),mnemonic,COALESCE(fullname,''),COALESCE(cusip,''),fraction,COALESCE(quote_source,''),COALESCE(quote_tz,''),COALESCE(sign,'')`
 
-func scanBackupCommodity(rows *sql.Rows, c *backupCommodity) error {
+func scanBackupCommodity(rows *sql.Rows, c *Commodity) error {
 	return rows.Scan(&c.Namespace, &c.Mnemonic, &c.Fullname, &c.Cusip, &c.Fraction, &c.QuoteSource, &c.QuoteTZ, &c.Sign)
 }
-func exportBackupCommodities(tx *sql.Tx, userID int64) ([]backupCommodity, error) {
+
+func exportBackupCommodities(tx *sql.Tx, userID int64) ([]Commodity, error) {
 	rows, err := tx.Query(`SELECT `+backupCurrencyColumns+` FROM commodities WHERE id IN (SELECT commodity_id FROM accounts WHERE user_id=?) ORDER BY mnemonic,id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := []backupCommodity{}
-	seen := map[string]backupCommodity{}
+	result := []Commodity{}
+	seen := map[string]Commodity{}
 	for rows.Next() {
-		var c backupCommodity
+		var c Commodity
 		if err := scanBackupCommodity(rows, &c); err != nil {
 			return nil, err
 		}
@@ -47,24 +50,25 @@ func exportBackupCommodities(tx *sql.Tx, userID int64) ([]backupCommodity, error
 	}
 	return result, rows.Err()
 }
-func validateBackupCommodities(data *backupData) (map[string]backupCommodity, error) {
-	result := map[string]backupCommodity{}
+
+func validateBackupCommodities(data *Data) (map[string]Commodity, error) {
+	result := map[string]Commodity{}
 	for _, c := range data.Commodities {
 		c.Mnemonic = strings.ToUpper(strings.TrimSpace(c.Mnemonic))
-		c.Namespace = currencyNamespace(c.Namespace)
+		c.Namespace = ledger.CurrencyNamespace(c.Namespace)
 		if c.Mnemonic == "" || c.Namespace != "CURRENCY" || c.Fraction <= 0 || int64(c.Fraction) > 2147483647 {
-			return nil, validationError("Некорректные свойства валюты в резервной копии")
+			return nil, ledger.ValidationError("Некорректные свойства валюты в резервной копии")
 		}
 		for _, v := range []string{c.Namespace, c.Mnemonic, c.Fullname, c.Cusip, c.QuoteSource, c.QuoteTZ} {
 			if utf8.RuneCountInString(v) > 255 {
-				return nil, validationError("Слишком длинное свойство валюты")
+				return nil, ledger.ValidationError("Слишком длинное свойство валюты")
 			}
 		}
 		if utf8.RuneCountInString(c.Sign) > 10 {
-			return nil, validationError("Слишком длинный символ валюты")
+			return nil, ledger.ValidationError("Слишком длинный символ валюты")
 		}
 		if _, ok := result[c.Mnemonic]; ok {
-			return nil, validationError("Повторное описание валюты в резервной копии")
+			return nil, ledger.ValidationError("Повторное описание валюты в резервной копии")
 		}
 		result[c.Mnemonic] = c
 	}
@@ -72,13 +76,14 @@ func validateBackupCommodities(data *backupData) (map[string]backupCommodity, er
 		code := strings.ToUpper(strings.TrimSpace(a.Currency))
 		if data.Version >= 2 {
 			if _, ok := result[code]; !ok {
-				return nil, validationError(fmt.Sprintf("Нет описания валюты счёта %s", a.Name))
+				return nil, ledger.ValidationError(fmt.Sprintf("Нет описания валюты счёта %s", a.Name))
 			}
 		}
 	}
 	return result, nil
 }
-func restoreBackupCommodities(tx *sql.Tx, data *backupData, metadata map[string]backupCommodity) (map[string]int64, int64, error) {
+
+func restoreBackupCommodities(tx *sql.Tx, data *Data, metadata map[string]Commodity) (map[string]int64, int64, error) {
 	// Same lock order as GnuCash import: user, then shared currency registry.
 	if _, err := tx.Exec(`UPDATE commodities SET id=id WHERE id=1`); err != nil {
 		return nil, 0, err
@@ -88,11 +93,11 @@ func restoreBackupCommodities(tx *sql.Tx, data *backupData, metadata map[string]
 		return nil, 0, err
 	}
 	ids := map[string]int64{}
-	existing := map[string]backupCommodity{}
+	existing := map[string]Commodity{}
 	var defaultID int64
 	for rows.Next() {
 		var id int64
-		var c backupCommodity
+		var c Commodity
 		if err := rows.Scan(&id, &c.Namespace, &c.Mnemonic, &c.Fullname, &c.Cusip, &c.Fraction, &c.QuoteSource, &c.QuoteTZ, &c.Sign); err != nil {
 			rows.Close()
 			return nil, 0, err
@@ -100,14 +105,14 @@ func restoreBackupCommodities(tx *sql.Tx, data *backupData, metadata map[string]
 		if defaultID == 0 {
 			defaultID = id
 		}
-		c.Namespace = currencyNamespace(c.Namespace)
+		c.Namespace = ledger.CurrencyNamespace(c.Namespace)
 		c.Mnemonic = strings.ToUpper(strings.TrimSpace(c.Mnemonic))
 		if c.Namespace != "CURRENCY" {
 			continue
 		}
 		if prior, ok := existing[c.Mnemonic]; ok && prior != c {
 			rows.Close()
-			return nil, 0, validationError("Неоднозначная валюта в справочнике: " + c.Mnemonic)
+			return nil, 0, ledger.ValidationError("Неоднозначная валюта в справочнике: " + c.Mnemonic)
 		}
 		ids[c.Mnemonic] = id
 		existing[c.Mnemonic] = c
@@ -125,12 +130,12 @@ func restoreBackupCommodities(tx *sql.Tx, data *backupData, metadata map[string]
 		} // Legacy backups could omit the root currency.
 		if ids[code] != 0 {
 			if hasMetadata && existing[code] != c {
-				return nil, 0, validationError("Свойства валюты " + code + " отличаются от справочника. Восстановление отменено, чтобы не изменить валюту других пользователей.")
+				return nil, 0, ledger.ValidationError("Свойства валюты " + code + " отличаются от справочника. Восстановление отменено, чтобы не изменить валюту других пользователей.")
 			}
 			continue
 		}
 		if !hasMetadata {
-			c = backupCommodity{Namespace: "CURRENCY", Mnemonic: code, Fullname: code, Fraction: 100}
+			c = Commodity{Namespace: "CURRENCY", Mnemonic: code, Fullname: code, Fraction: 100}
 		}
 		res, err := tx.Exec(`INSERT INTO commodities(namespace,mnemonic,fullname,cusip,fraction,quote_source,quote_tz,sign) VALUES(?,?,?,?,?,?,?,?)`, c.Namespace, c.Mnemonic, c.Fullname, c.Cusip, c.Fraction, c.QuoteSource, c.QuoteTZ, c.Sign)
 		if err != nil {
@@ -147,7 +152,7 @@ func restoreBackupCommodities(tx *sql.Tx, data *backupData, metadata map[string]
 		}
 	}
 	if defaultID == 0 {
-		return nil, 0, validationError("В справочнике нет валют")
+		return nil, 0, ledger.ValidationError("В справочнике нет валют")
 	}
 	return ids, defaultID, nil
 }

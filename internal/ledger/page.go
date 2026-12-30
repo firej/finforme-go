@@ -3,8 +3,11 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/evbogdanov/finforme/internal/amount"
 )
 
 const PageSize = 50
@@ -42,17 +45,6 @@ type Movement struct {
 	Others                     []Counterparty
 }
 
-// Window balances are computed before applying search/period/pagination, so each
-// visible row retains its actual historical balance, including hidden older rows.
-const accountLedgerCTE = `WITH movements AS (
- SELECT t.id,t.post_date,COALESCE(t.description,'') AS description,COALESCE(t.comment,'') AS comment,COALESCE(t.tags,'') AS tags,
- SUM(CAST(s.value_num AS DECIMAL(65,16))*1.0/s.value_denom * CASE WHEN a.account_type='INCOME' THEN -1 ELSE 1 END) AS movement,
- SUM(CASE WHEN s.value_num * CASE WHEN a.account_type='INCOME' THEN -1 ELSE 1 END>0 THEN CAST(s.value_num AS DECIMAL(65,16))*1.0/s.value_denom * CASE WHEN a.account_type='INCOME' THEN -1 ELSE 1 END ELSE 0 END) AS income,
- SUM(CASE WHEN s.value_num * CASE WHEN a.account_type='INCOME' THEN -1 ELSE 1 END<0 THEN -CAST(s.value_num AS DECIMAL(65,16))*1.0/s.value_denom * CASE WHEN a.account_type='INCOME' THEN -1 ELSE 1 END ELSE 0 END) AS expense
- FROM transactions t JOIN splits s ON s.tx_id=t.id AND s.user_id=t.user_id JOIN accounts a ON a.id=s.account_id AND a.user_id=s.user_id
- WHERE t.user_id=? AND s.account_id=? GROUP BY t.id,t.post_date,t.description,t.comment,t.tags
-), ledger AS (SELECT movements.*,SUM(movement) OVER (ORDER BY post_date,id ROWS UNBOUNDED PRECEDING) AS balance FROM movements) `
-
 func (h Store) AccountPage(ctx context.Context, userID, accountID int64, f PageFilter) (Page, error) {
 	return h.movements(ctx, userID, accountID, f, PageSize)
 }
@@ -85,8 +77,8 @@ func (h Store) movements(ctx context.Context, userID, accountID int64, f PageFil
 	if owned != 1 {
 		return page, ValidationError("Счёт не найден")
 	}
-	where := " WHERE 1=1"
-	args := []any{userID, accountID}
+	where := "1=1"
+	var args []any
 	if !f.From.IsZero() {
 		where += " AND post_date>=?"
 		args = append(args, f.From)
@@ -96,78 +88,138 @@ func (h Store) movements(ctx context.Context, userID, accountID int64, f PageFil
 		args = append(args, f.To)
 	}
 	if f.Search != "" {
-		where += ` AND (LOWER(description) LIKE LOWER(?) ESCAPE '!' OR LOWER(comment) LIKE LOWER(?) ESCAPE '!' OR LOWER(tags) LIKE LOWER(?) ESCAPE '!')`
+		where += ` AND (LOWER(COALESCE(t.description,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(t.comment,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(t.tags,'')) LIKE LOWER(?) ESCAPE '!')`
 		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(f.Search) + "%"
 		args = append(args, pattern, pattern, pattern)
 	}
-	if limit > 0 {
-		err = tx.QueryRowContext(ctx, accountLedgerCTE+`SELECT COUNT(*),COALESCE(SUM(income),0),COALESCE(SUM(expense),0),COALESCE(SUM(CASE WHEN income>0 THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN expense>0 THEN 1 ELSE 0 END),0) FROM ledger`+where, args...).Scan(&page.Total, &page.Income, &page.Expense, &page.IncomeCount, &page.ExpenseCount)
-		if err != nil {
-			return page, err
-		}
-	}
-	order := "DESC"
-	if f.Sort == "asc" {
-		order = "ASC"
-	}
-	if limit > 0 && f.Focus > 0 {
-		var position int
-		err = tx.QueryRowContext(ctx, accountLedgerCTE+`SELECT position FROM (SELECT id,ROW_NUMBER() OVER (ORDER BY post_date `+order+`,id `+order+`) - 1 AS position FROM ledger) ranked WHERE id=?`, userID, accountID, f.Focus).Scan(&position)
-		if err != nil {
-			if err != sql.ErrNoRows {
-				return page, err
-			}
-			return page, ValidationError("Операция не найдена на этом счёте")
-		}
-		page.Offset = position / limit * limit
-	}
-	if limit > 0 && page.Offset >= page.Total && page.Total > 0 {
-		page.Offset = (page.Total - 1) / limit * limit
-	}
-
-	// Select the page before joining the other postings, so a transaction with
-	// many counterparties still occupies exactly one position in the result.
-	query := accountLedgerCTE + `, visible AS (SELECT id,post_date,description,comment,tags,income,expense,balance
- FROM ledger` + where + " ORDER BY post_date " + order + ",id " + order
-	if limit > 0 {
-		query += " LIMIT ? OFFSET ?"
-		args = append(args, limit, page.Offset)
-	}
-	query += `)
- SELECT v.id,v.post_date,v.description,v.comment,v.tags,v.income,v.expense,v.balance,
-        c.transaction_id IS NOT NULL,a.id,a.name
- FROM visible v
- LEFT JOIN transaction_checks c ON c.user_id=? AND c.transaction_id=v.id
- LEFT JOIN splits s ON s.tx_id=v.id AND s.user_id=? AND s.account_id<>?
- LEFT JOIN accounts a ON a.id=s.account_id AND a.user_id=s.user_id
- ORDER BY v.post_date ` + order + ",v.id " + order + ",a.id"
-	rows, err := tx.QueryContext(ctx, query, append(args, userID, userID, accountID)...)
+	// Accumulate in chronological order before applying visibility. Fetch text
+	// and counterparties only for the selected page, in the same read snapshot.
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,a.account_type,s.value_num,s.value_denom,(`+where+`)
+ FROM splits s JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id
+ JOIN accounts a ON a.id=s.account_id AND a.user_id=s.user_id
+ WHERE s.user_id=? AND s.account_id=? ORDER BY t.post_date,t.id,s.id`, append(args, userID, accountID)...)
 	if err != nil {
 		return Page{}, err
 	}
 	defer rows.Close()
+	type summary struct {
+		id                       int64
+		income, expense, balance amount.Value
+	}
+	var matches []summary
+	var balance, income, expense, totalIn, totalOut amount.Value
+	var last int64
+	var visible bool
+	finish := func() {
+		if visible {
+			matches = append(matches, summary{last, income, expense, balance})
+			totalIn = totalIn.Add(income)
+			totalOut = totalOut.Add(expense)
+			if income.Sign() > 0 {
+				page.IncomeCount++
+			}
+			if expense.Sign() > 0 {
+				page.ExpenseCount++
+			}
+		}
+		income, expense = amount.Value{}, amount.Value{}
+	}
 	for rows.Next() {
-		var m Movement
-		var otherID sql.NullInt64
-		var name sql.NullString
-		if err := rows.Scan(&m.ID, &m.Date, &m.Description, &m.Comment, &m.Tags, &m.Income, &m.Expense, &m.Balance, &m.Checked, &otherID, &name); err != nil {
+		var id, n, d int64
+		var kind string
+		var include bool
+		if err := rows.Scan(&id, &kind, &n, &d, &include); err != nil {
 			return Page{}, err
 		}
-		if len(page.Rows) == 0 || page.Rows[len(page.Rows)-1].ID != m.ID {
-			page.Rows = append(page.Rows, m)
+		if id != last {
+			finish()
+			last = id
+			visible = include
 		}
-		entry := &page.Rows[len(page.Rows)-1]
-		n := len(entry.Others)
-		if otherID.Valid && (n == 0 || entry.Others[n-1].ID != otherID.Int64) {
-			entry.Others = append(entry.Others, Counterparty{ID: otherID.Int64, Name: name.String})
+		v, err := amount.Fraction(n, d)
+		if err != nil {
+			return Page{}, err
+		}
+		if kind == "INCOME" {
+			v = v.Neg()
+		}
+		balance = balance.Add(v)
+		if v.Sign() > 0 {
+			income = income.Add(v)
+		} else if v.Sign() < 0 {
+			expense = expense.Sub(v)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return Page{}, err
+	}
+	finish()
+	page.Total = len(matches)
+	page.Income, page.Expense = totalIn.Float64(), totalOut.Float64()
+	if f.Sort != "asc" {
+		slices.Reverse(matches)
+	}
+	if limit > 0 {
+		if f.Focus > 0 {
+			position := slices.IndexFunc(matches, func(m summary) bool { return m.id == f.Focus })
+			if position < 0 {
+				return Page{}, ValidationError("Операция не найдена на этом счёте")
+			}
+			page.Offset = position / limit * limit
+		}
+		if page.Offset >= page.Total && page.Total > 0 {
+			page.Offset = (page.Total - 1) / limit * limit
+		}
+		if page.Total > 0 {
+			matches = matches[page.Offset:min(page.Total, page.Offset+limit)]
+		}
+	}
+	for chunk := range slices.Chunk(matches, 500) {
+		byID := make(map[int64]*Movement, len(chunk))
+		args := []any{accountID, userID}
+		batch := make([]Movement, len(chunk))
+		for i, m := range chunk {
+			batch[i] = Movement{ID: m.id, Income: m.income.Float64(), Expense: m.expense.Float64(), Balance: m.balance.Float64()}
+			byID[m.id] = &batch[i]
+			args = append(args, m.id)
+		}
+		query := `SELECT t.id,t.post_date,COALESCE(t.description,''),COALESCE(t.comment,''),COALESCE(t.tags,''),
+ c.transaction_id IS NOT NULL,a.id,a.name FROM transactions t
+ LEFT JOIN transaction_checks c ON c.user_id=t.user_id AND c.transaction_id=t.id
+ LEFT JOIN splits s ON s.tx_id=t.id AND s.user_id=t.user_id AND s.account_id<>?
+ LEFT JOIN accounts a ON a.id=s.account_id AND a.user_id=s.user_id
+ WHERE t.user_id=? AND t.id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + `) ORDER BY t.id,a.id`
+		if err := loadPageDetails(ctx, tx, query, args, byID); err != nil {
+			return Page{}, err
+		}
+		page.Rows = append(page.Rows, batch...)
 	}
 	page.HasMore = page.Offset+len(page.Rows) < page.Total
 	if err := tx.Commit(); err != nil {
 		return Page{}, err
 	}
 	return page, nil
+}
+
+func loadPageDetails(ctx context.Context, tx *sql.Tx, query string, args []any, byID map[int64]*Movement) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m Movement
+		var otherID sql.NullInt64
+		var name sql.NullString
+		if err := rows.Scan(&m.ID, &m.Date, &m.Description, &m.Comment, &m.Tags, &m.Checked, &otherID, &name); err != nil {
+			return err
+		}
+		entry := byID[m.ID]
+		entry.Date, entry.Description, entry.Comment, entry.Tags, entry.Checked = m.Date, m.Description, m.Comment, m.Tags, m.Checked
+		n := len(entry.Others)
+		if otherID.Valid && (n == 0 || entry.Others[n-1].ID != otherID.Int64) {
+			entry.Others = append(entry.Others, Counterparty{ID: otherID.Int64, Name: name.String})
+		}
+	}
+	return rows.Err()
 }

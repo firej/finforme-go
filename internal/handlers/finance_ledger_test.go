@@ -247,7 +247,7 @@ func TestFinanceLedgerEightDecimalsRoundTrip(t *testing.T) {
 		t.Fatal(report, err)
 	}
 	capital, err := h.capitalHoldings(context.Background(), 2, in.PostDate)
-	if err != nil || capital[0].Assets.rat().RatString() != "-1/1000000" {
+	if err != nil || capital[0].Assets.Rat().RatString() != "-1/1000000" {
 		t.Fatal(capital, err)
 	}
 	page, err := h.accountTransactionPage(context.Background(), 2, 1, accountPageFilter{})
@@ -386,10 +386,6 @@ func TestFinanceLedgerFXPrecisionAndOlderPosting(t *testing.T) {
 	h.APITransactionFormGet(w, authRequest("GET", fmt.Sprintf("/api/v1/finance/transaction/form?tx_id=%d&account_id=1", id), nil, authCookie(t, h, 2)))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "/finance/transaction/metadata") || !strings.Contains(w.Body.String(), "0,00000001") {
 		t.Fatal("old precision cannot be edited safely", w.Body.String())
-	}
-	// Exact CSV input takes precedence over a rounded legacy numeric field.
-	if got, err := csvAmountUnits(90071992.5474099, 100000000, "90071992.54740991"); err != nil || got != 9007199254740991 {
-		t.Fatal(got, err)
 	}
 }
 

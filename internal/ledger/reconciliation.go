@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"math/big"
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/amount"
@@ -49,7 +48,7 @@ func ReconciliationState(tx *sql.Tx, userID, accountID int64, date time.Time, ex
 	if err != nil {
 		return out, ValidationError(err.Error())
 	}
-	total := new(big.Rat)
+	var total amount.Value
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%d|%s|%s|%d|", accountID, kind, out.Currency, placeholder)
 	rows, err := tx.Query(`SELECT s.id,s.tx_id,t.post_date,s.value_num,s.value_denom FROM splits s JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id WHERE s.user_id=? AND s.account_id=? AND t.post_date<? ORDER BY s.id`, userID, accountID, date.AddDate(0, 0, 1))
@@ -63,11 +62,12 @@ func ReconciliationState(tx *sql.Tx, userID, accountID int64, date time.Time, ex
 			rows.Close()
 			return out, err
 		}
-		if denom <= 0 {
+		posting, err := amount.Fraction(num, denom)
+		if err != nil {
 			rows.Close()
 			return out, fmt.Errorf("invalid split denominator")
 		}
-		total.Add(total, new(big.Rat).SetFrac(big.NewInt(num), big.NewInt(denom)))
+		total = total.Add(posting)
 		fmt.Fprintf(hash, "%d/%d/%s/%d/%d;", id, tid, posted.Format("2006-01-02T15:04:05"), num, denom)
 	}
 	err = rows.Err()
@@ -78,17 +78,21 @@ func ReconciliationState(tx *sql.Tx, userID, accountID int64, date time.Time, ex
 	// Match the positive income balance used in the account UI; liabilities retain
 	// their accounting sign, so credit-card debt is entered as a negative balance.
 	if kind == "INCOME" {
-		total.Neg(total)
+		total = total.Neg()
 	}
-	target := new(big.Rat).SetFrac(big.NewInt(n), big.NewInt(expectedFraction))
-	delta := new(big.Rat).Sub(total, target)
-	out.Actual = total.FloatString(8)
-	out.Expected = target.FloatString(8)
-	out.Difference = delta.FloatString(8)
+	target, err := amount.Fraction(n, expectedFraction)
+	if err != nil {
+		return out, err
+	}
+	delta := total.Sub(target)
+	out.Actual = total.Rat().FloatString(8)
+	out.Expected = target.Rat().FloatString(8)
+	out.Difference = delta.Rat().FloatString(8)
 	out.Matches = delta.Sign() == 0
 	out.hash = hex.EncodeToString(hash.Sum(nil))
 	return out, nil
 }
+
 func (h Store) Reconcile(userID, accountID int64, date time.Time, expected string, save bool) (Reconciliation, error) {
 	if date.IsZero() || date.Year() < 1000 || date.Year() > 9999 {
 		return Reconciliation{}, ValidationError("Некорректная дата")
@@ -120,6 +124,7 @@ func (h Store) Reconcile(userID, accountID int64, date time.Time, expected strin
 	}
 	return out, tx.Commit()
 }
+
 func (h Store) LatestReconciliation(userID, accountID int64) (*Reconciliation, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
@@ -145,6 +150,7 @@ func (h Store) LatestReconciliation(userID, accountID int64) (*Reconciliation, e
 	out.Stale = out.hash != hash
 	return &out, tx.Commit()
 }
+
 func (h Store) SetChecked(userID, id int64, checked bool) error {
 	tx, err := h.BeginWrite(userID)
 	if err != nil {

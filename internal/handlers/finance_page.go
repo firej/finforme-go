@@ -125,5 +125,5 @@ func (h *Handler) APITransactionPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"html": html.String(), "total": page.Total, "income": formatMoney(page.Income), "expense": formatMoney(page.Expense), "income_count": page.IncomeCount, "expense_count": page.ExpenseCount, "offset": page.Offset, "has_more": page.HasMore})
+	json.NewEncoder(w).Encode(map[string]any{"html": html.String(), "total": page.Total, "income": formatAmount(page.Income), "expense": formatAmount(page.Expense), "income_count": page.IncomeCount, "expense_count": page.ExpenseCount, "offset": page.Offset, "has_more": page.HasMore})
 }
