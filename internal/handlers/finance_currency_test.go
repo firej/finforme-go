@@ -127,6 +127,31 @@ func TestFinanceCurrencyDashboardAndTree(t *testing.T) {
 	}
 }
 
+func TestFinanceAccountSidebarBalances(t *testing.T) {
+	h := currencyFixture(t)
+	page := accountPageHTML(t, h, "6")
+	_, sidebar, ok := strings.Cut(page, `id="sidebar-accounts-tree"`)
+	if !ok {
+		t.Fatal("missing account sidebar")
+	}
+	for id, balances := range map[string][]string{
+		"6":  {"400,00 RUB", "250,00 USD"},
+		"1":  {"400,00 RUB"},
+		"11": {"250,00 USD"},
+	} {
+		_, tail, found := strings.Cut(sidebar, `data-id="`+id+`"`)
+		row, _, closed := strings.Cut(tail, "</a>")
+		if !found || !closed || strings.Count(row, "<span title=") != len(balances) {
+			t.Fatalf("unexpected sidebar row for account %s", id)
+		}
+		for _, balance := range balances {
+			if !strings.Contains(row, `title="`+balance+`"`) {
+				t.Errorf("sidebar account %s missing %s", id, balance)
+			}
+		}
+	}
+}
+
 func TestFinanceAccountViewBalances(t *testing.T) {
 	h := currencyFixture(t)
 	for _, tc := range []struct {

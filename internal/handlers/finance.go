@@ -52,22 +52,18 @@ func (h *Handler) FinanceIndex(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Не удалось проверить наличие финансовых данных", http.StatusInternalServerError)
 			return
 		}
-		data := h.pageData(userID, "finance")
+		data := h.pageDataWithAccounts(userID, "finance", list)
 		data["HasFinanceData"] = hasData
 		data["Title"] = "finfor.me"
 		h.renderTemplate(w, "finance_welcome.html", data)
 		return
 	}
 
-	// Строим дерево счетов
-	accountTree := accounts.Tree(list)
-
 	// Получаем валюты
 	commodities, _ := h.getCommodities()
 
-	data := h.pageData(userID, "finance")
+	data := h.pageDataWithAccounts(userID, "finance", list)
 	data["Title"] = "finfor.me"
-	data["AccountTree"] = accountTree
 	data["Commodities"] = commodities
 
 	h.renderTemplate(w, "finance.html", data)
@@ -118,7 +114,6 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Не удалось загрузить баланс", http.StatusInternalServerError)
 		return
 	}
-	accounts.Tree(list)
 	for _, a := range list {
 		if a.ID == accountID {
 			account = a
@@ -186,7 +181,7 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	data := h.pageData(userID, "transactions")
+	data := h.pageDataWithAccounts(userID, "transactions", list)
 	data["Title"] = account.Name
 	data["Account"] = account
 	data["AccountPath"] = accounts.Path(list, account)

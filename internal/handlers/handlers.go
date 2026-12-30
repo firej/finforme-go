@@ -203,6 +203,12 @@ func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) error {
 
 // pageData возвращает базовые данные для страниц: user, accountTree, activePage
 func (h *Handler) pageData(userID int64, activePage string) map[string]interface{} {
+	list, _ := h.getAccountsWithBalance(userID)
+	return h.pageDataWithAccounts(userID, activePage, list)
+}
+
+// Build the sidebar from the same request-local balances as the page itself.
+func (h *Handler) pageDataWithAccounts(userID int64, activePage string, list []*models.Account) map[string]interface{} {
 	data := map[string]interface{}{
 		"Authenticated": true,
 		"IsAdmin":       h.getIsAdmin(userID),
@@ -219,10 +225,8 @@ func (h *Handler) pageData(userID int64, activePage string) map[string]interface
 		data["User"] = user
 	}
 
-	// Дерево счетов для сайдбара (с балансами)
-	sidebarAccounts, err := h.getAccountsWithBalance(userID)
-	if err == nil && len(sidebarAccounts) > 0 {
-		data["AccountTree"] = accounts.Tree(sidebarAccounts)
+	if len(list) > 0 {
+		data["AccountTree"] = accounts.Tree(list)
 	}
 
 	return data
