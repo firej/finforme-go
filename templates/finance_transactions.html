@@ -166,7 +166,7 @@
 
 <nav aria-label="Страницы операций" style="display:flex;align-items:center;gap:12px;margin:16px 0">
  <button class="btn btn-ghost" id="page-previous" onclick="loadTransactionPage(Math.max(0,pageOffset-50))" {{if not .PageOffset}}disabled{{end}}>← Назад</button>
- <span id="page-caption" role="status">{{.PageCaption}}</span>
+ <span id="page-caption" role="status">{{.TotalCount}} операций</span>
  <button class="btn btn-ghost" id="page-next" onclick="loadTransactionPage(pageOffset+50)" {{if not .PageHasMore}}disabled{{end}}>Далее →</button>
 </nav>
 <!-- ═══ TRANSACTION DRAWER ═══ -->
@@ -258,7 +258,7 @@ async function loadTransactionPage(offset,focus) {
     document.getElementById('stat-total').textContent=data.total;
     document.getElementById('page-previous').disabled=pageOffset===0;
     document.getElementById('page-next').disabled=!data.has_more;
-    document.getElementById('page-caption').textContent=data.caption;
+    document.getElementById('page-caption').textContent=data.total ? (pageOffset+1)+'–'+Math.min(pageOffset+50,data.total)+' из '+data.total : 'Нет операций';
     var query=new URLSearchParams(params);query.delete('account_id');query.delete('focus');query.set('offset',pageOffset);query.set('period',currentPeriod);if(currentPeriod!=='all')query.set('month',currentMonth);
     history.replaceState(null,'','?'+query+(focus?'#transaction-'+focus:''));
     document.querySelectorAll('a.sort-tab').forEach(function(link){var url=new URL(link.href);var order=url.searchParams.get('sort');url.search=query.toString();url.searchParams.set('sort',order);url.searchParams.delete('offset');link.href=url.toString();});

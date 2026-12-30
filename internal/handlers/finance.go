@@ -208,7 +208,6 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 	}
 	data["Reconciliation"] = reconciliation
 	data["AvailableMonths"] = availableMonths
-	data["PageCaption"] = page.caption()
 	data["PageOffset"] = page.Offset
 	data["PageHasMore"] = page.HasMore
 	data["Search"] = filter.Search
