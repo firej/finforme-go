@@ -280,6 +280,13 @@ func BenchmarkFinance100k(b *testing.B) {
 		}
 	})
 
+	run("GlobalSearch", func(b *testing.B) {
+		p, err := store.Search(b.Context(), 2, "Purchase 100000", nil, 0)
+		if err != nil || p.HasMore || len(p.Hits) != 1 || p.Hits[0].ID != 100000 || len(p.Hits[0].Postings) != 2 {
+			b.Fatalf("global search: %+v %v", p, err)
+		}
+	})
+
 	// Save last: these scenarios commit to this benchmark's disposable book.
 	for _, n := range []int{100, 10000} {
 		items := make([]csvimport.SaveItem, n)

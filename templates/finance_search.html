@@ -1,0 +1,59 @@
+{{define "finance_search.html"}}
+{{template "header" .}}
+<div class="topbar">
+  {{template "mobile_menu_btn" .}}
+  <h1 class="topbar-title">Поиск по всем счетам</h1>
+</div>
+<main class="book-search page-narrow">
+  <form role="search" method="get" action="/finance/search" class="card">
+    <div class="book-search-input">
+      <input class="form-input" type="search" name="q" value="{{.Query}}" placeholder="Счёт, сумма, описание, комментарий или тег" aria-label="Поиск по всем счетам" maxlength="250" required {{if not .Query}}autofocus{{end}}>
+      <button class="btn btn-primary" type="submit">Найти</button>
+    </div>
+    <p>Введите часть названия или текста. Для поиска по сумме подойдут 1 250,50 и 1250.50. Знак − или + уточняет направление проводки.</p>
+  </form>
+  {{if .Query}}
+    {{if .FoundAccounts}}
+    <details class="card book-search-accounts" {{if le (len .FoundAccounts) 5}}open{{end}}>
+      <summary>Счета · {{len .FoundAccounts}}</summary>
+      {{range .FoundAccounts}}
+        <a href="/finance/account/{{.ID}}">{{.Path}} <small>{{.Currency}}</small></a>
+      {{end}}
+    </details>
+    {{end}}
+    {{if .Results}}
+      <h2>Операции <small>{{.First}}–{{.Last}}</small></h2>
+      <section class="card" aria-label="Найденные операции">
+      {{range .Results}}
+        <article class="book-search-hit">
+          <div>
+            <time datetime="{{.Date.Format "2006-01-02"}}">{{.Date.Format "02.01.2006"}}</time>
+            <a class="book-search-title" href="/finance/account/{{.AccountID}}?focus={{.ID}}#transaction-{{.ID}}">{{if .Description}}{{.Description}}{{else}}Операция № {{.ID}}{{end}}</a>
+            {{if .Comment}}<p>{{.Comment}}</p>{{end}}
+            {{if .Tags}}<small>Теги · {{.Tags}}</small>{{end}}
+          </div>
+          <div class="book-search-lines">
+            {{$id := .ID}}
+            {{range .Lines}}
+            <a href="/finance/account/{{.ID}}?focus={{$id}}#transaction-{{$id}}">
+              <span>{{.Path}}</span>
+              <strong class="mono">{{.Amount}} {{.Currency}}</strong>
+            </a>
+            {{end}}
+          </div>
+        </article>
+      {{end}}
+      </section>
+    {{else}}
+      <p class="card book-search-empty">{{if .FoundAccounts}}Операций по этому запросу нет.{{else}}Ничего не найдено. Попробуйте другую сумму или часть названия.{{end}}</p>
+    {{end}}
+    {{if or .HasPrevious .Next}}
+      <nav aria-label="Страницы поиска">
+        {{if .HasPrevious}}<a class="btn btn-ghost" href="?q={{.Query}}&amp;offset={{.Previous}}">← Назад</a>{{end}}
+        {{if .Next}}<a class="btn btn-ghost" href="?q={{.Query}}&amp;offset={{.Next}}">Далее →</a>{{end}}
+      </nav>
+    {{end}}
+  {{end}}
+</main>
+{{template "footer" .}}
+{{end}}

@@ -1313,3 +1313,33 @@ a.expense-legend-row:hover .expense-category-name { text-decoration: underline; 
   .stree-toggle, .stree-toggle-placeholder { width: 28px; min-width: 28px; min-height: 36px; }
   .stree-children { margin-left: 19px; }
 }
+
+/* Search across the book */
+.book-search { max-width: 1000px; padding-bottom: 24px; }
+.book-search form, .book-search-empty, .book-search-accounts { padding: 18px; margin-bottom: 16px; }
+.book-search-input, .book-search nav { display: flex; gap: 10px; }
+.book-search-input input { min-width: 0; flex: 1; }
+.book-search-input .btn { padding-inline: 20px; }
+.book-search p, .book-search small, .book-search time { color: var(--text-secondary); font-size: 13px; font-weight: 400; }
+.book-search form p { margin-top: 10px; }
+.book-search summary { cursor: pointer; font-weight: 600; }
+.book-search-accounts a { display: block; padding-top: 12px; overflow-wrap: anywhere; }
+.book-search h2 { font-size: 16px; margin: 22px 0 10px; }
+.book-search h2 small { margin-left: 6px; }
+.book-search-hit { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 18px; padding: 16px 18px; overflow-wrap: anywhere; }
+.book-search-hit + .book-search-hit { border-top: 1px solid var(--border); }
+.book-search-hit:hover { background: var(--bg-row-hover); }
+.book-search-title { display: block; margin: 4px 0; font-size: 15px; font-weight: 600; }
+.book-search-hit p { white-space: pre-wrap; margin: 4px 0; }
+.book-search-lines { align-self: center; }
+.book-search-lines a { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 5px 0; font-size: 13px; }
+.book-search-lines span { flex: 1 1 120px; }
+.book-search-lines strong { font-weight: 500; color: var(--text-primary); }
+.book-search nav { margin-top: 16px; }
+.book-search nav a:last-child:not(:first-child) { margin-left: auto; }
+@media (max-width: 720px) {
+  .book-search-hit { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px; }
+  .book-search form { padding: 12px; }
+  .book-search-input .btn { padding-inline: 12px; }
+  .book-search-lines a { padding-block: 9px; }
+}

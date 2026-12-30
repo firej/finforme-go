@@ -105,6 +105,11 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := h.accountTransactionPage(r.Context(), userID, accountID, filter)
 	if err != nil {
+		var invalid validationError
+		if filter.Focus > 0 && errors.As(err, &invalid) {
+			h.NotFound(w, r)
+			return
+		}
 		http.Error(w, "Не удалось загрузить операции", 500)
 		return
 	}
@@ -203,6 +208,7 @@ func (h *Handler) FinanceAccountView(w http.ResponseWriter, r *http.Request) {
 	}
 	data["Reconciliation"] = reconciliation
 	data["AvailableMonths"] = availableMonths
+	data["PageCaption"] = page.caption()
 	data["PageOffset"] = page.Offset
 	data["PageHasMore"] = page.HasMore
 	data["Search"] = filter.Search
