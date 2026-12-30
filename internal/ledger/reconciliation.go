@@ -150,7 +150,7 @@ func (h Store) Reconcile(userID, accountID int64, date time.Time, expected strin
 	if date.IsZero() || date.Year() < 1000 || date.Year() > 9999 {
 		return Reconciliation{}, ValidationError("Некорректная дата")
 	}
-	tx, err := h.BeginWrite(userID)
+	tx, err := h.BeginLocked(userID)
 	if err != nil {
 		return Reconciliation{}, err
 	}
@@ -205,7 +205,7 @@ func (h Store) LatestReconciliation(userID, accountID int64) (*Reconciliation, e
 }
 
 func (h Store) SetChecked(userID, id int64, checked bool) error {
-	tx, err := h.BeginWrite(userID)
+	tx, err := h.BeginLocked(userID)
 	if err != nil {
 		return err
 	}

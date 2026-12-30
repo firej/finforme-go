@@ -201,7 +201,7 @@ func (h *Handler) seedDemoTransactions(userID int64) error {
 	}
 
 	// Вставляем
-	tx, err := h.db.Begin()
+	tx, err := h.beginFinanceWrite(userID)
 	if err != nil {
 		return err
 	}

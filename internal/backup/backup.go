@@ -78,7 +78,7 @@ type RestoreResult struct {
 // exportBackup собирает все счета и транзакции пользователя в структуру резервной копии.
 func Export(db *sql.DB, userID int64) (*Data, error) {
 	// Share the finance lock so every part belongs to the same snapshot.
-	tx, err := ledger.NewStore(db).BeginWrite(userID)
+	tx, err := ledger.NewStore(db).BeginLocked(userID)
 	if err != nil {
 		return nil, err
 	}

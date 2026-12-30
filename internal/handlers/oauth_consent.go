@@ -189,7 +189,7 @@ func (h *Handler) oauthCreateCode(user, version int64, a oauthAuthorization, sco
 	if err != nil {
 		return "", err
 	}
-	tx, err := h.beginFinanceWrite(user)
+	tx, err := h.ledger().BeginLocked(user)
 	if err != nil {
 		return "", err
 	}

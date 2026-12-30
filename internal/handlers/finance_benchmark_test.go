@@ -59,15 +59,15 @@ func seedMonthlyChecks(b *testing.B, store ledger.Store, start time.Time) {
 
 // Count executed application statements on one connection. Exclude preparation,
 // transaction boundaries and the SHOW SESSION STATUS probes themselves.
-func statementCount(b *testing.B, db *sql.DB) int64 {
+func sessionCounts(b *testing.B, db *sql.DB) (int64, int64) {
 	b.Helper()
 	rows, err := db.Query(`SHOW SESSION STATUS WHERE Variable_name IN
- ('Com_select','Com_update','Com_insert','Com_delete')`)
+ ('Com_select','Com_update','Com_insert','Com_delete','Rows_read')`)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer rows.Close()
-	var total int64
+	var total, read int64
 	var counters int
 	for rows.Next() {
 		var name string
@@ -75,16 +75,20 @@ func statementCount(b *testing.B, db *sql.DB) int64 {
 		if err := rows.Scan(&name, &value); err != nil {
 			b.Fatal(err)
 		}
-		total += value
+		if name == "Rows_read" {
+			read = value
+		} else {
+			total += value
+		}
 		counters++
 	}
 	if err := rows.Err(); err != nil {
 		b.Fatal(err)
 	}
-	if counters != 4 {
-		b.Fatalf("expected four MariaDB counters, got %d", counters)
+	if counters != 5 {
+		b.Fatalf("expected five MariaDB counters, got %d", counters)
 	}
-	return total
+	return total, read
 }
 
 func BenchmarkFinance100k(b *testing.B) {
@@ -104,7 +108,7 @@ func BenchmarkFinance100k(b *testing.B) {
 	end := start.AddDate(3, 0, -1)
 	run := func(name string, work func(*testing.B)) {
 		b.Run(name, func(b *testing.B) {
-			before := statementCount(b, db)
+			before, readBefore := sessionCounts(b, db)
 			b.ReportAllocs()
 			var fastest, slowest time.Duration
 			for b.Loop() {
@@ -118,7 +122,9 @@ func BenchmarkFinance100k(b *testing.B) {
 			}
 			b.ReportMetric(float64(fastest)/float64(time.Millisecond), "min-ms")
 			b.ReportMetric(float64(slowest)/float64(time.Millisecond), "max-ms")
-			delta := statementCount(b, db) - before
+			after, readAfter := sessionCounts(b, db)
+			b.ReportMetric(float64(readAfter-readBefore)/float64(b.N), "rows-read/op")
+			delta := after - before
 			if delta < 0 || delta%int64(b.N) != 0 {
 				b.Fatalf("unstable SQL count: %d for %d runs", delta, b.N)
 			}
@@ -148,7 +154,9 @@ func BenchmarkFinance100k(b *testing.B) {
 	run("AccountHTML", func(b *testing.B) {
 		r := authRequest("GET", "/finance/account/1", nil, cookie)
 		w := httptest.NewRecorder()
-		h.FinanceAccountView(w, mux.SetURLVars(r, map[string]string{"id": "1"}))
+		cold := *h
+		cold.book = ledger.NewStore(db)
+		cold.FinanceAccountView(w, mux.SetURLVars(r, map[string]string{"id": "1"}))
 		if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`id="transaction-100000"`)) || bytes.Count(w.Body.Bytes(), []byte(`class="tx-row"`)) != 50 {
 			b.Fatalf("incomplete account page, status %d", w.Code)
 		}
@@ -164,12 +172,54 @@ func BenchmarkFinance100k(b *testing.B) {
 		{"Focus", ledger.PageFilter{Focus: 50001, Sort: "asc"}, 100000, 50001},
 	} {
 		run(tc.name, func(b *testing.B) {
-			p, err := store.AccountPage(b.Context(), 2, 1, tc.filter)
+			p, err := ledger.NewStore(db).AccountPage(b.Context(), 2, 1, tc.filter)
 			if err != nil {
 				b.Fatal(err)
 			}
 			if p.Total != tc.total || len(p.Rows) != 50 || p.Rows[0].ID != tc.first || p.Rows[0].Balance != -float64(tc.first) || p.Expense != float64(tc.total) {
 				b.Fatalf("unexpected page: %+v", p.PageStats)
+			}
+		})
+	}
+	// A user has already opened the journal. Alternate pages so the
+	// benchmark cannot be satisfied by caching a single rendered response.
+	for _, tc := range []struct {
+		name                  string
+		filter                ledger.PageFilter
+		total, stride, offset int
+	}{
+		{"Turn", ledger.PageFilter{}, 100000, 1, 50},
+		{"TurnDeep", ledger.PageFilter{Sort: "asc"}, 100000, 1, 90000},
+		{"TurnSearch", ledger.PageFilter{Search: "review"}, 1000, 100, 500},
+	} {
+		journal := ledger.NewStore(db)
+		if _, err := journal.AccountPage(b.Context(), 2, 1, tc.filter); err != nil {
+			b.Fatal(err)
+		}
+		offset := tc.offset
+		run(tc.name, func(b *testing.B) {
+			f := tc.filter
+			f.Offset = offset
+			p, err := journal.AccountPage(b.Context(), 2, 1, f)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if p.Total != tc.total || len(p.Rows) != 50 || p.Offset != offset || p.Expense != float64(tc.total) {
+				b.Fatalf("unexpected page: %+v", p.PageStats)
+			}
+			for i, row := range p.Rows {
+				want := 100000 - (offset+i)*tc.stride
+				if f.Sort == "asc" {
+					want = offset + i + 1
+				}
+				if row.ID != int64(want) || row.Balance != -float64(want) {
+					b.Fatalf("unexpected row %d: %+v", i, row)
+				}
+			}
+			if offset == tc.offset {
+				offset -= ledger.PageSize
+			} else {
+				offset = tc.offset
 			}
 		})
 	}

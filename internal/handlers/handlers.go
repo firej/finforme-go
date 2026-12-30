@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/accounts"
+	"github.com/evbogdanov/finforme/internal/ledger"
 	"github.com/evbogdanov/finforme/internal/models"
 	"github.com/gorilla/sessions"
 )
@@ -16,6 +17,7 @@ import (
 // Handler содержит зависимости для обработчиков
 type Handler struct {
 	db         *sql.DB
+	book       ledger.Store
 	store      *sessions.CookieStore
 	templates  *template.Template
 	demoUserID int64 // 0 если демо-пользователь не настроен
@@ -113,6 +115,7 @@ func New(db *sql.DB, store *sessions.CookieStore) *Handler {
 
 	return &Handler{
 		db:        db,
+		book:      ledger.NewStore(db),
 		store:     store,
 		templates: templates,
 	}

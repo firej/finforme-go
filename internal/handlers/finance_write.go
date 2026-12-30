@@ -17,7 +17,7 @@ import (
 type validationError = ledger.ValidationError
 type txSaveInput = ledger.SaveInput
 
-func (h *Handler) ledger() ledger.Store { return ledger.NewStore(h.db) }
+func (h *Handler) ledger() ledger.Store { return h.book }
 func (h *Handler) beginFinanceWrite(userID int64) (*sql.Tx, error) {
 	return h.ledger().BeginWrite(userID)
 }

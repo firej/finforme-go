@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/database"
+	"github.com/evbogdanov/finforme/internal/ledger"
 	"github.com/go-sql-driver/mysql"
 	"github.com/gorilla/mux"
 	"github.com/gorilla/sessions"
@@ -86,7 +87,7 @@ func authTestHandler(t testing.TB) *Handler {
 		}
 	}
 	store := sessions.NewCookieStore([]byte("a-test-secret-that-is-at-least-32-bytes"))
-	return &Handler{db: db, store: store, templates: buildTestTemplates(t)}
+	return &Handler{db: db, book: ledger.NewStore(db), store: store, templates: buildTestTemplates(t)}
 }
 
 func authCookie(t testing.TB, h *Handler, id int64) *http.Cookie {

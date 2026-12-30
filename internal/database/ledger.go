@@ -12,6 +12,23 @@ func InitLedgerDB(db *sql.DB, sqlite bool) error {
 	if sqlite {
 		id = "INTEGER PRIMARY KEY AUTOINCREMENT"
 	}
+	// SQLite lacks ADD COLUMN IF NOT EXISTS.
+	revision := `ALTER TABLE users ADD COLUMN IF NOT EXISTS ledger_revision BIGINT NOT NULL DEFAULT 0`
+	if sqlite {
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='ledger_revision')`).Scan(&exists); err != nil {
+			return err
+		}
+		revision = `ALTER TABLE users ADD COLUMN ledger_revision INTEGER NOT NULL DEFAULT 0`
+		if exists {
+			revision = ""
+		}
+	}
+	if revision != "" {
+		if _, err := db.Exec(revision); err != nil {
+			return fmt.Errorf("ledger revision migration: %w", err)
+		}
+	}
 	tables := []string{
 		`CREATE TABLE IF NOT EXISTS transaction_history (
    id ` + id + `, user_id BIGINT NOT NULL, transaction_id BIGINT NOT NULL,

@@ -112,7 +112,7 @@ func (h *Handler) oauthToken(w http.ResponseWriter, r *http.Request) {
 		deny(400, "invalid_grant", "credential_lookup_failed")
 		return
 	}
-	tx, err := h.beginFinanceWrite(user)
+	tx, err := h.ledger().BeginLocked(user)
 	if err != nil {
 		deny(500, "server_error", "transaction_failed")
 		return

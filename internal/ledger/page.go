@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -71,44 +72,23 @@ func (h Store) movements(ctx context.Context, userID, accountID int64, f PageFil
 	}
 	defer tx.Rollback()
 	var kind string
-	if err := tx.QueryRowContext(ctx, `SELECT account_type FROM accounts WHERE user_id=? AND id=?`, userID, accountID).Scan(&kind); err == sql.ErrNoRows {
+	var revision int64
+	if err := tx.QueryRowContext(ctx, `SELECT a.account_type,u.ledger_revision FROM accounts a
+ JOIN users u ON u.id=a.user_id WHERE a.user_id=? AND a.id=?`, userID, accountID).Scan(&kind, &revision); err == sql.ErrNoRows {
 		return page, ValidationError("Счёт не найден")
 	} else if err != nil {
 		return page, err
 	}
-	where := "1=1"
-	var args []any
-	if !f.From.IsZero() {
-		where += " AND post_date>=?"
-		args = append(args, f.From)
+	var window pageWindow
+	if limit == PageSize {
+		key := pageKey{user: userID, account: accountID, revision: revision}
+		window = h.pages.window(key, f, &page.PageStats)
 	}
-	if !f.To.IsZero() {
-		where += " AND post_date<?"
-		args = append(args, f.To)
+	matches, closing, err := readMovements(ctx, tx, userID, accountID, f, limit, window, &page.PageStats)
+	if err != nil {
+		return Page{}, err
 	}
-	if f.Search != "" {
-		where += ` AND (LOWER(COALESCE(t.description,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(t.comment,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(t.tags,'')) LIKE LOWER(?) ESCAPE '!')`
-		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(f.Search) + "%"
-		args = append(args, pattern, pattern, pattern)
-	}
-	// Read in display order so focus and offset select a bounded window even
-	// when the number of matches is not yet known.
 	desc := f.Sort != "asc"
-	order := "t.post_date,t.id,s.id"
-	if desc {
-		order = "t.post_date DESC,t.id DESC,s.id"
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT t.id,s.value_num,s.value_denom,(`+where+`)
- FROM splits s JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id
- WHERE s.user_id=? AND s.account_id=? ORDER BY `+order, append(args, userID, accountID)...)
-	if err != nil {
-		return Page{}, err
-	}
-	defer rows.Close()
-	matches, closing, err := scanMovements(rows, &page.PageStats, f, limit, desc)
-	if err != nil {
-		return Page{}, err
-	}
 	if kind == "INCOME" {
 		page.Income, page.Expense = page.Expense, page.Income
 		page.IncomeCount, page.ExpenseCount = page.ExpenseCount, page.IncomeCount
@@ -146,7 +126,75 @@ func (h Store) movements(ctx context.Context, userID, accountID int64, f PageFil
 	if err := tx.Commit(); err != nil {
 		return Page{}, err
 	}
+	if window.build != nil {
+		h.pages.put(window.build)
+	}
 	return page, nil
+}
+
+func readMovements(ctx context.Context, tx *sql.Tx, userID, accountID int64, f PageFilter, limit int, window pageWindow, stats *PageStats) ([]movementSummary, amount.Value, error) {
+	// Read in display order. On a hit the IDs already encode visibility.
+	desc := f.Sort != "asc"
+	order := "t.post_date,t.id,s.id"
+	if desc {
+		order = "t.post_date DESC,t.id DESC,s.id"
+	}
+	var args []any
+	where, restrict := "1=1", ""
+	if window.cached == nil {
+		where, args = pageVisibility(f)
+	}
+	args = append(args, userID, accountID)
+	if window.cached != nil {
+		restrict = " AND s.tx_id IN (" + strings.Repeat("?,", window.end-window.start-1) + "?)"
+		for pos := window.start; pos < window.end; pos++ {
+			block := window.cached.blocks[pos/PageSize]
+			args = append(args, block.ids[pos%PageSize])
+		}
+		f.Offset = stats.Offset - window.start
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,s.value_num,s.value_denom,(`+where+`)
+ FROM splits s JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id
+ WHERE s.user_id=? AND s.account_id=?`+restrict+` ORDER BY `+order, args...)
+	if err != nil {
+		return nil, amount.Value{}, err
+	}
+	defer rows.Close()
+	local := PageStats{Offset: f.Offset}
+	matches, closing, err := scanMovements(rows, &local, f, limit, desc, window)
+	if err != nil {
+		return nil, amount.Value{}, err
+	}
+	if window.cached != nil {
+		if local.Total != window.end-window.start {
+			return nil, amount.Value{}, fmt.Errorf("incomplete journal page")
+		}
+		return matches, window.cached.closing, nil
+	}
+	*stats = local
+	if window.build != nil {
+		window.build.stats, window.build.closing = local, closing
+	}
+	return matches, closing, nil
+}
+
+func pageVisibility(f PageFilter) (string, []any) {
+	where := "1=1"
+	var args []any
+	if !f.From.IsZero() {
+		where += " AND post_date>=?"
+		args = append(args, f.From)
+	}
+	if !f.To.IsZero() {
+		where += " AND post_date<?"
+		args = append(args, f.To)
+	}
+	if f.Search != "" {
+		where += ` AND (LOWER(COALESCE(t.description,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(t.comment,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(t.tags,'')) LIKE LOWER(?) ESCAPE '!')`
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(f.Search) + "%"
+		args = append(args, pattern, pattern, pattern)
+	}
+	return where, args
 }
 
 func loadPageDetails(ctx context.Context, tx *sql.Tx, query string, args []any, byID map[int64]*Movement) error {
@@ -179,7 +227,7 @@ type movementSummary struct {
 
 // scanMovements keeps one page of visible transactions. Totals cover all
 // matches, while the running balance includes even filtered-out postings.
-func scanMovements(rows *sql.Rows, stats *PageStats, f PageFilter, limit int, desc bool) ([]movementSummary, amount.Value, error) {
+func scanMovements(rows *sql.Rows, stats *PageStats, f PageFilter, limit int, desc bool, window pageWindow) ([]movementSummary, amount.Value, error) {
 	matches := make([]movementSummary, 0, limit)
 	var running, positive, negative amount.Sum
 	var current movementSummary
@@ -222,6 +270,9 @@ func scanMovements(rows *sql.Rows, stats *PageStats, f PageFilter, limit int, de
 		if !started || id != current.id {
 			started = true
 			finish()
+			if err := window.checkpoint(stats.Total, id, include, &running); err != nil {
+				return nil, amount.Value{}, err
+			}
 			current = movementSummary{id: id, balance: running}
 			visible, hasPositive, hasNegative = include, false, false
 		}

@@ -15,9 +15,12 @@ import (
 )
 
 // Store scopes transaction changes and balance reads to a database.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db    *sql.DB
+	pages *pageCache
+}
 
-func NewStore(db *sql.DB) Store { return Store{db: db} }
+func NewStore(db *sql.DB) Store { return Store{db: db, pages: &pageCache{}} }
 
 // SaveInput — данные для создания/обновления транзакции
 type SaveInput struct {
@@ -42,14 +45,24 @@ type ValidationError string
 func (e ValidationError) Error() string { return string(e) }
 
 // Serialize financial writes for one user before reading any validation state.
-// UPDATE takes an InnoDB row lock even if the value does not change. It also
-// works with SQLite in tests; RowsAffected is intentionally not used here.
+// Bump the journal revision under the same row lock. Readers in every
+// process see the new revision and the changed postings in the same commit.
 func (h Store) BeginWrite(userID int64) (*sql.Tx, error) {
+	return h.lockUser(userID, `UPDATE users SET ledger_revision = ledger_revision + 1 WHERE id = ?`)
+}
+
+// BeginLocked shares the user lock for operations that cannot change the
+// order, visibility or amounts of journal entries. Use BeginWrite for edits.
+func (h Store) BeginLocked(userID int64) (*sql.Tx, error) {
+	return h.lockUser(userID, `UPDATE users SET id = id WHERE id = ?`)
+}
+
+func (h Store) lockUser(userID int64, query string) (*sql.Tx, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.Exec(`UPDATE users SET id = id WHERE id = ?`, userID); err != nil {
+	if _, err = tx.Exec(query, userID); err != nil {
 		tx.Rollback()
 		return nil, err
 	}
