@@ -21,7 +21,14 @@
   </td>
   <td onclick="event.stopPropagation()" data-empty="1">
     <div class="row-actions">
-      <input type="checkbox" {{if .checked}}checked{{end}} aria-label="Операция проверена" title="Операция проверена" onchange="setTransactionChecked({{.id}},this)">
+      <button type="button" class="btn btn-sm btn-icon tx-check"
+        aria-label="Операция проверена" aria-pressed="{{if .checked}}true{{else}}false{{end}}"
+        title="{{if .checked}}Проверено. Снять отметку{{else}}Отметить как проверенную{{end}}"
+        onclick="setTransactionChecked({{.id}},this)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 8l3 3 7-7"/>
+        </svg>
+      </button>
 
       <button class="btn btn-ghost btn-sm btn-icon"
         onclick="openTransactionDrawer({{.id}}, {{$.Account.ID}})" title="Редактировать">

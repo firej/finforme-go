@@ -906,6 +906,10 @@ body { font-variant-numeric: tabular-nums; }
 .transactions-table th.tx-account-heading { width: 22%; }
 .transactions-table td { vertical-align: middle; padding-block: 4px; }
 .transactions-table .row-actions .btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; }
+.transactions-table .tx-check { background: transparent; color: var(--text-muted); border: none; }
+.transactions-table .tx-check:hover { background: var(--bg-row-hover); }
+.transactions-table .tx-check[aria-pressed="true"] { color: var(--green); background: var(--green-subtle); }
+.tx-check[aria-pressed="true"] svg { stroke-width: 2.5; }
 .tx-description { font-weight: 500; overflow-wrap: anywhere; }
 .tx-account { display: inline; font-size: 13px; color: var(--accent-text); text-decoration: none; overflow-wrap: anywhere; }
 .tx-tags { display: inline; }

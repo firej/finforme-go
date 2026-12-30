@@ -154,7 +154,7 @@
           <th class="tx-account-heading">Второй счёт</th>
           <th class="right">Сумма, {{.Account.Currency}}</th>
           <th class="right">Остаток, {{.Account.Currency}}</th>
-          <th style="width:68px;"><span class="sr-only">Действия</span></th>
+          <th style="width:84px;"><span class="sr-only">Действия</span></th>
         </tr>
       </thead>
       <tbody id="transactions-tbody">
@@ -260,11 +260,25 @@ async function loadTransactionPage(offset,focus) {
     if(focus){var row=document.getElementById('transaction-'+focus);if(row)row.scrollIntoView({block:'center'});}
   } catch(error){if(error.name!=='AbortError'&&generation===pageGeneration){document.getElementById('page-caption').textContent='Не удалось загрузить выбранный период';showToast(error.message,'error');}}
 }
-async function setTransactionChecked(id,input) {
-  input.disabled=true;
-  try{var response=await fetch('/api/v1/finance/transaction/check',{method:'POST',body:new URLSearchParams({id:id,checked:input.checked})});if(!response.ok){var data=await response.json();throw new Error(data.error);}}
-  catch(error){input.checked=!input.checked;showToast(error.message||'Не удалось сохранить отметку','error');}
-  finally{input.disabled=false;}
+async function setTransactionChecked(id, button) {
+  var checked = button.getAttribute('aria-pressed') !== 'true';
+  button.disabled = true;
+  try {
+    var response = await fetch('/api/v1/finance/transaction/check', {
+      method: 'POST',
+      body: new URLSearchParams({id: id, checked: checked})
+    });
+    if (!response.ok) {
+      var data = await response.json();
+      throw new Error(data.error);
+    }
+    button.setAttribute('aria-pressed', String(checked));
+    button.title = checked ? 'Проверено. Снять отметку' : 'Отметить как проверенную';
+  } catch (error) {
+    showToast(error.message || 'Не удалось сохранить отметку', 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 async function checkReconciliation(event,save){
  event.preventDefault();var form=document.getElementById('reconcile-form');if(!form.reportValidity())return false;
