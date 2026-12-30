@@ -16,17 +16,18 @@
     {{if .plus_balance_changing}}<span class="amount-in">+{{formatAmount .plus_balance_changing}}</span>{{end}}
     {{if .balance_changing}}<span class="amount-out">−{{formatAmount .balance_changing}}</span>{{end}}
   </td>
-  <td class="mono right account-balance" data-mlabel="Баланс">
+  <td class="mono right account-balance" data-mlabel="Остаток">
     <span{{if eq .account_balance 0.0}} class="bal-zero"{{end}}>{{formatAmount .account_balance}}</span>
   </td>
-  <td onclick="event.stopPropagation()" data-empty="1">
+  <td onclick="event.stopPropagation()" class="tx-actions">
     <div class="row-actions">
       <button type="button" class="btn btn-sm btn-icon tx-check"
         aria-label="Операция проверена" aria-pressed="{{if .checked}}true{{else}}false{{end}}"
         title="{{if .checked}}Проверено. Снять отметку{{else}}Отметить как проверенную{{end}}"
         onclick="setTransactionChecked({{.id}},this)">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 8l3 3 7-7"/>
+          <circle cx="8" cy="8" r="7"/>
+          <path d="M4.5 8l2.4 2.4 4.6-4.8"/>
         </svg>
       </button>
 
@@ -38,7 +39,7 @@
       </button>
       <button class="btn btn-danger btn-sm btn-icon"
         hx-delete="/api/v1/finance/transaction/delete?id={{.id}}"
-        hx-confirm="Удалить транзакцию?"
+        hx-confirm="Удалить операцию?"
         hx-on::after-request="if(event.detail.successful){showToast('Удалено. Восстановление доступно в истории изменений','success');if(typeof refreshTransactionsTable==='function'){refreshTransactionsTable();}else{window.location.reload();}}"
         title="Удалить">
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">

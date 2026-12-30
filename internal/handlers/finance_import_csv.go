@@ -17,7 +17,7 @@ func (h *Handler) FinanceImportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := h.pageData(userID, "import_csv")
-	data["Title"] = "Импорт транзакций из CSV"
+	data["Title"] = "Импорт операций из CSV"
 	data["Accounts"] = accounts
 	h.renderTemplate(w, "finance_import_csv.html", data)
 }

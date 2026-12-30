@@ -30,7 +30,7 @@
       <p>В книге остались финансовые данные. Перед импортом сохраните копию и отдельно удалите данные в настройках.</p>
       <a class="btn btn-ghost" href="/finance/settings#backup">Открыть настройки</a>
       {{else}}
-      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;flex:1;">Импортируйте существующие счета и транзакции из файла GnuCash (.gnucash — сжатый XML). Импорт доступен только в пустую книгу.</p>
+      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;flex:1;">Импортируйте существующие счета и операции из файла GnuCash (.gnucash — сжатый XML). Импорт доступен только в пустую книгу.</p>
       <input type="file" id="gnucashFile" accept=".gnucash,.xml,.gz" style="display:none;" onchange="importGnuCashXML(this)">
       <button id="importXmlBtn" onclick="document.getElementById('gnucashFile').click()" class="btn btn-ghost" style="justify-content:center;">
         Выбрать файл .gnucash
@@ -117,7 +117,7 @@ function importGnuCashXML(input) {
       if (data.result === 'ok') {
         var msg = 'Импорт завершен!';
         if (data.accounts !== undefined) msg += '\nСчетов: ' + data.accounts;
-        if (data.transactions !== undefined) msg += '\nТранзакций: ' + data.transactions;
+        if (data.transactions !== undefined) msg += '\nОпераций: ' + data.transactions;
         alert(msg);
         window.location.href = '/finance/';
       } else {

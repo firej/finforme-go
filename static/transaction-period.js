@@ -11,7 +11,7 @@
     return monthKey(date);
   }
   function bounds(period, month) {
-    if (period === 'all') return {from: '', to: '', label: '', hint: 'За всё время'};
+    if (period === 'all') return {from: '', to: '', label: '', hint: ''};
     var date = start(month), length = 1;
     if (period === 'quarter') { date.setMonth(Math.floor(date.getMonth() / 3) * 3); length = 3; }
     if (period === 'year') { date.setMonth(0); length = 12; }

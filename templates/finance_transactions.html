@@ -1,7 +1,7 @@
 {{define "finance_transactions.html"}}
 {{template "header" .}}
 <script src="/static/transaction-rates.js"></script>
-<script src="/static/transaction-period.js"></script>
+<script src="/static/transaction-period.js?v=2"></script>
 <script src="/static/transaction-kind.js"></script>
 <script src="/static/account-picker.js"></script>
 
@@ -31,7 +31,7 @@
         {{end}}
       </span>
     {{else}}
-      Транзакции
+      Операции
     {{end}}
   </div>
   <div class="topbar-actions">
@@ -58,24 +58,22 @@
     <rect x="2" y="3" width="12" height="10" rx="1.5"/>
     <path d="M2 6h12"/>
   </svg>
-  <span>Это контейнерный счёт — он группирует подсчета. Транзакции добавляются в дочерние счета.</span>
+  <span>Это контейнерный счёт — он группирует подсчета. Операции добавляются в дочерние счета.</span>
 </div>
 {{end}}{{end}}
 
 <!-- Stats + Period -->
 {{if .Account}}
-<div style="margin-bottom:16px;">
-  <!-- Period selector -->
+<div class="journal-overview">
   <div class="period-bar">
-    <span class="period-label">Период:</span>
-    <div class="sort-tabs" id="period-tabs">
+    <div class="sort-tabs" id="period-tabs" role="group" aria-label="Период">
       <button class="sort-tab" data-period="month"   onclick="setPeriod('month')">Месяц</button>
       <button class="sort-tab" data-period="quarter" onclick="setPeriod('quarter')">Квартал</button>
       <button class="sort-tab" data-period="year"    onclick="setPeriod('year')">Год</button>
       <button class="sort-tab active" data-period="all" onclick="setPeriod('all')">Всё время</button>
       <button class="sort-tab" data-period="custom"  onclick="setPeriod('custom')">Выбрать…</button>
     </div>
-    <select id="month-picker" class="form-select" style="display:none;height:28px;padding:0 8px;font-size:12px;width:auto;min-width:160px;"
+    <select id="month-picker" aria-label="Выбрать месяц" class="form-select" style="display:none;height:28px;padding:0 8px;font-size:12px;width:auto;min-width:160px;"
       onchange="setCustomMonth(this.value)">
       {{range .AvailableMonths}}
       <option value="{{.Value}}">{{.Label}}</option>
@@ -86,7 +84,7 @@
       <span id="period-caption" aria-live="polite"></span>
       <button type="button" class="btn btn-ghost" onclick="shiftPeriod(1)" aria-label="Следующий период">→</button>
     </div>
-    <span id="period-hint" class="text-muted" style="font-size:13px;">За всё время</span>
+    <span id="period-hint" class="text-muted" style="font-size:13px;"></span>
   </div>
 
   <!-- Stats bar -->
@@ -103,12 +101,12 @@
     <div class="stat-cell">
       <div class="stat-label">Приход</div>
       <div class="stat-value text-green" id="stat-income">{{formatAmount .TotalIncome}}</div>
-      <div class="stat-delta" id="stat-income-count">{{.IncomeCount}} транз.</div>
+      <div class="stat-delta">Операций — <span id="stat-income-count">{{.IncomeCount}}</span></div>
     </div>
     <div class="stat-cell">
       <div class="stat-label">Расход</div>
       <div class="stat-value text-red" id="stat-expense">{{formatAmount .TotalExpense}}</div>
-      <div class="stat-delta" id="stat-expense-count">{{.ExpenseCount}} транз.</div>
+      <div class="stat-delta">Операций — <span id="stat-expense-count">{{.ExpenseCount}}</span></div>
     </div>
 
   </div>
@@ -116,9 +114,9 @@
 {{end}}
 
 {{if .Account}}{{if eq .Account.Placeholder 0}}
-<details class="card" style="padding:16px;margin-bottom:16px">
+<details class="journal-reconcile">
  <summary>Сверка с выпиской{{with .Reconciliation}} · {{.Date}}{{if .Stale}} — операции изменились, проверьте заново{{else}} — остаток подтверждён{{end}}{{end}}</summary>
- <p class="form-hint">Введите остаток на конец дня в валюте счёта. Задолженность указывайте со знаком минус. Отметки «Проверено» у операций помогают разбирать выписку; сверка сама их не меняет.</p>
+ <p class="form-hint">Введите остаток на конец дня в валюте счёта. Задолженность указывайте со знаком минус. Отметки «Проверено» у операций помогают разбирать выписку. Сверка их не меняет.</p>
  <form id="reconcile-form" onsubmit="return checkReconciliation(event,false)">
   <div class="form-row"><div class="form-group"><label class="form-label" for="reconcile-date">Дата</label><input class="form-input" id="reconcile-date" type="date" name="date" required></div>
   <div class="form-group"><label class="form-label" for="reconcile-expected">Остаток по выписке, {{.Account.Currency}}</label><input class="form-input" id="reconcile-expected" type="number" step="any" name="expected" required></div></div>
@@ -130,16 +128,15 @@
 {{end}}{{end}}
 <!-- Transactions table -->
 <div class="card" style="overflow:hidden;">
-  <div class="transactions-heading"><h2>Операции</h2><span class="text-muted"><span id="stat-total">{{.TotalCount}}</span> за выбранный период</span></div>
-  <!-- Table toolbar -->
-  <div style="padding:10px 12px 8px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;">
-    <div class="sort-tabs">
+  <div class="transactions-heading">
+    <h2>Операции <span class="text-muted" id="stat-total">{{.TotalCount}}</span></h2>
+    <div class="sort-tabs" role="group" aria-label="Сортировка по дате">
       {{if eq .SortOrder "desc"}}
-        <a href="/finance/account/{{.Account.ID}}?sort=asc" class="sort-tab">↑ Сначала старые</a>
-        <span class="sort-tab active">↓ Сначала новые</span>
+        <a href="/finance/account/{{.Account.ID}}?sort=asc" class="sort-tab">↑ Старые</a>
+        <span class="sort-tab active">↓ Новые</span>
       {{else}}
-        <span class="sort-tab active">↑ Сначала старые</span>
-        <a href="/finance/account/{{.Account.ID}}?sort=desc" class="sort-tab">↓ Сначала новые</a>
+        <span class="sort-tab active">↑ Старые</span>
+        <a href="/finance/account/{{.Account.ID}}?sort=desc" class="sort-tab">↓ Новые</a>
       {{end}}
     </div>
   </div>
@@ -149,7 +146,7 @@
     <table class="data-table transactions-table striped-transactions" id="transactions-table">
       <thead>
         <tr>
-          <th style="width:90px;">Дата</th>
+          <th class="tx-date-heading">Дата</th>
           <th>Описание</th>
           <th class="tx-account-heading">Второй счёт</th>
           <th class="right">Сумма, {{.Account.Currency}}</th>
@@ -174,7 +171,7 @@
 <div id="tx-drawer" class="drawer hidden" style="transform:translateX(100%)">
   <div class="drawer-header">
     <div style="flex:1;">
-      <div class="modal-title" id="tx-drawer-title">Транзакция</div>
+      <div class="modal-title" id="tx-drawer-title">Операция</div>
     </div>
     <button class="modal-close" onclick="closeTransactionDrawer()">✕</button>
   </div>
@@ -208,6 +205,17 @@ function revealLinkedTransaction() {
 }
 window.addEventListener('hashchange', revealLinkedTransaction);
 
+
+function updateSortLink(query) {
+  var link = document.querySelector('.transactions-heading a.sort-tab');
+  var url = new URL(link.href);
+  var order = url.searchParams.get('sort');
+  url.search = query.toString();
+  url.searchParams.set('sort', order);
+  url.searchParams.delete('offset');
+  link.href = url.toString();
+}
+updateSortLink(initialQuery);
 
 function setPeriod(p) {
   currentPeriod = p;
@@ -253,15 +261,15 @@ async function loadTransactionPage(offset,focus) {
     pageOffset=data.offset;
     document.getElementById('stat-income').textContent=data.income;
     document.getElementById('stat-expense').textContent=data.expense;
-    document.getElementById('stat-income-count').textContent=data.income_count+' транз.';
-    document.getElementById('stat-expense-count').textContent=data.expense_count+' транз.';
+    document.getElementById('stat-income-count').textContent=data.income_count;
+    document.getElementById('stat-expense-count').textContent=data.expense_count;
     document.getElementById('stat-total').textContent=data.total;
     document.getElementById('page-previous').disabled=pageOffset===0;
     document.getElementById('page-next').disabled=!data.has_more;
     document.getElementById('page-caption').textContent=data.caption;
     var query=new URLSearchParams(params);query.delete('account_id');query.delete('focus');query.set('offset',pageOffset);query.set('period',currentPeriod);if(currentPeriod!=='all')query.set('month',currentMonth);
     history.replaceState(null,'','?'+query+(focus?'#transaction-'+focus:''));
-    document.querySelectorAll('a.sort-tab').forEach(function(link){var url=new URL(link.href);var order=url.searchParams.get('sort');url.search=query.toString();url.searchParams.set('sort',order);url.searchParams.delete('offset');link.href=url.toString();});
+    updateSortLink(query);
     if(focus){var row=document.getElementById('transaction-'+focus);if(row)row.scrollIntoView({block:'center'});}
   } catch(error){if(error.name!=='AbortError'&&generation===pageGeneration){document.getElementById('page-caption').textContent='Не удалось загрузить выбранный период';showToast(error.message,'error');}}
 }
@@ -298,7 +306,7 @@ async function checkReconciliation(event,save){
 var reconcileDate=document.getElementById('reconcile-date');if(reconcileDate){var today=new Date();reconcileDate.value=TransactionPeriod.monthKey(today)+'-'+String(today.getDate()).padStart(2,'0');}
 // The first page is server rendered. Fetch only when locating an anchored operation.
 if(window.location.hash)revealLinkedTransaction();
-else if(currentPeriod!=='all')updatePeriod(false);
+else updatePeriod(false);
 
 // ── Drawer ────────────────────────────────────────────────────────────────
 function openTransactionDrawer(txId, accountId) {
@@ -307,7 +315,7 @@ function openTransactionDrawer(txId, accountId) {
   var title   = document.getElementById('tx-drawer-title');
   var body    = document.getElementById('tx-drawer-body');
 
-  title.textContent = txId ? 'Редактировать транзакцию' : 'Новая транзакция';
+  title.textContent = txId ? 'Редактировать операцию' : 'Новая операция';
   overlay.classList.remove('hidden');
   drawer.classList.remove('hidden');
   drawer.style.transition  = 'none';
@@ -364,7 +372,7 @@ function submitTransactionForm(event) {
   .then(function(data) {
     if (data.result === 'ok') {
       closeTransactionDrawer();
-      showToast('Транзакция сохранена', 'success');
+      showToast('Операция сохранена', 'success');
       refreshTransactionsTable();
     } else {
       showToast('Ошибка: ' + (data.error || 'неизвестная ошибка'), 'error');

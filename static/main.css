@@ -215,9 +215,9 @@ html, body {
 .stree-row.active .stree-bal { opacity: 1; }
 
 .stree-children {
-  --tree-branch-width: 10px;
+  --tree-branch-width: 6px;
   --tree-line-color: rgba(255,255,255,0.16);
-  position: relative; margin-left: 14px; padding-left: var(--tree-branch-width);
+  position: relative; margin-left: 6px; padding-left: var(--tree-branch-width);
 }
 .stree-children > .stree-item:not(.is-last-visible)::before,
 .ptree-children > .ptree-node:not(.is-last-visible)::before {
@@ -437,7 +437,17 @@ html, body {
 
 /* ─── PERIOD TABS ─── */
 .period-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
-.period-label { font-size: 12px; color: var(--text-muted); font-weight: 500; }
+#period-hint:empty { display: none; }
+.journal-overview { margin-bottom: 8px; }
+.journal-reconcile { margin-bottom: 8px; font-size: 13px; }
+.journal-reconcile summary { cursor: pointer; color: var(--text-secondary); padding: 8px 4px; }
+.journal-reconcile[open] { background: var(--bg-surface); border-radius: var(--radius); padding: 4px 12px 12px; }
+.journal-reconcile form { margin-top: 12px; }
+.settings-links { margin-bottom: 12px; }
+.settings-links > div { padding: 16px 20px; }
+.settings-links > div + div { border-top: 1px solid var(--border); }
+.settings-links h2 { font-size: 14px; font-weight: 600; }
+.settings-links p { margin: 4px 0 12px; font-size: 13px; color: var(--text-secondary); }
 
 .sort-tabs { display: flex; gap: 2px; background: var(--bg-app); border-radius: 7px; padding: 2px; }
 .sort-tab {
@@ -901,15 +911,17 @@ body { font-variant-numeric: tabular-nums; }
 .row-actions .btn-danger { display: none; }
 .row-actions .btn { min-height: 36px; min-width: 36px; }
 .transactions-table { table-layout: fixed; }
-.transactions-table th:first-child { width: 96px !important; }
+.transactions-table th.tx-date-heading { width: 112px; }
 .transactions-table th:nth-child(4), .transactions-table th:nth-child(5) { width: 125px; }
 .transactions-table th.tx-account-heading { width: 22%; }
 .transactions-table td { vertical-align: middle; padding-block: 4px; }
 .transactions-table .row-actions .btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; }
 .transactions-table .tx-check { background: transparent; color: var(--text-muted); border: none; }
 .transactions-table .tx-check:hover { background: var(--bg-row-hover); }
-.transactions-table .tx-check[aria-pressed="true"] { color: var(--green); background: var(--green-subtle); }
-.tx-check[aria-pressed="true"] svg { stroke-width: 2.5; }
+.tx-check[aria-pressed="false"] path { display: none; }
+.transactions-table .tx-check[aria-pressed="true"] { color: var(--green); }
+.tx-check[aria-pressed="true"] circle { fill: var(--green-subtle); }
+.tx-check[aria-pressed="true"] path { stroke-width: 2; }
 .tx-description { font-weight: 500; overflow-wrap: anywhere; }
 .tx-account { display: inline; font-size: 13px; color: var(--accent-text); text-decoration: none; overflow-wrap: anywhere; }
 .tx-tags { display: inline; }
@@ -954,8 +966,13 @@ body { font-variant-numeric: tabular-nums; }
   .stat-label, .stat-delta { font-size: 13px; }
   .data-table tbody tr td.tx-cell-date { font-size: 13px !important; }
   .data-table tbody tr td[data-mlabel]::before { font-size: 12px; }
-  .transactions-table tbody tr td.tx-cell-desc { grid-row: 2; grid-column: 1 / -1; }
-  .transactions-table tbody tr td.tx-cell-date { grid-row: 1; grid-column: 1 / -1; text-align: left; }
+  .transactions-table tbody tr td.tx-cell-desc { grid-row: 2; grid-column: 1; }
+  .transactions-table tbody tr td.tx-cell-date { grid-row: 1; grid-column: 1; text-align: left; white-space: normal; }
+  .transactions-table tbody tr td.tx-actions { grid-row: 1 / 3; grid-column: 2; align-self: start; }
+  .transactions-table .row-actions { display: flex; }
+  .transactions-table .row-actions .btn:not(.tx-check) { display: none; }
+  .transactions-table .row-actions .tx-check { width: 44px; height: 44px; }
+  .transactions-table .tx-check svg { width: 20px; height: 20px; }
   .transaction-form-actions { bottom: -20px; padding-bottom: max(16px,env(safe-area-inset-bottom)); }
   .ptree-header, .ptree-row { grid-template-columns: minmax(0,1fr) auto !important; gap: 8px; }
   .ptree-header > :nth-child(2), .ptree-row > :nth-child(2) { display: none; }
@@ -985,9 +1002,11 @@ body { font-variant-numeric: tabular-nums; }
 .account-stats { grid-template-columns: 1.5fr 1fr 1fr; }
 .account-stats .stat-balance .stat-value { font-size: 30px; color: var(--text-primary); }
 .account-stats .stat-value { font-size: 20px; }
-.transactions-heading { padding: 16px 12px 4px; display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; }
+.transactions-heading { padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); }
 .transactions-heading h2 { font-size: 16px; }
-.transactions-heading > span { font-size: 12px; }
+.transactions-heading #stat-total { font-size: 13px; font-weight: 500; }
+.transactions-heading .sort-tab { display: inline-flex; align-items: center; text-decoration: none; }
+.transactions-heading a:hover { color: var(--accent-text); }
 .period-navigation { display: flex; gap: 10px; align-items: center; }
 .period-navigation[hidden] { display: none; }
 #period-caption { min-width: 140px; text-align: center; font-weight: 500; }
@@ -1005,7 +1024,19 @@ body { font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) {
   .transactions-table { min-width: 0; }
   .transactions-table tbody tr td.tx-cell-account { grid-row: 3; }
-  .account-stats .stat-balance .stat-value { font-size: 28px; }
+  .period-bar { gap: 4px; margin-bottom: 6px; }
+  #period-tabs { width: 100%; }
+  #period-tabs .sort-tab { flex: 1 0 auto; padding-inline: 5px; }
+  .account-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .account-stats .stat-cell { padding: 7px 12px; overflow-wrap: anywhere; }
+  .account-stats .stat-value { font-size: 17px; }
+  .account-stats .stat-balance .stat-value { font-size: 24px; }
+  .account-stats .stat-balance { display: flex; flex-direction: column; }
+  .account-stats .stat-label, .account-stats .stat-delta { margin: 0; font-size: 12px; }
+  .journal-overview, .journal-reconcile { margin-bottom: 4px; }
+  .journal-reconcile summary { padding-block: 12px; }
+  .transactions-heading { padding: 2px 10px; }
+  .transactions-heading .sort-tab { padding-inline: 7px; }
 }
 
 /* Searchable account selects retain native values for forms and exchange rates. */
@@ -1311,7 +1342,6 @@ a.expense-legend-row:hover .expense-category-name { text-decoration: underline; 
   .ptree-children .ptree-children .ptree-children > .ptree-node::before,
   .ptree-children .ptree-children .ptree-children > .ptree-node > .ptree-row::before { display: none; }
   .stree-toggle, .stree-toggle-placeholder { width: 28px; min-width: 28px; min-height: 36px; }
-  .stree-children { margin-left: 19px; }
 }
 
 /* Search across the book */

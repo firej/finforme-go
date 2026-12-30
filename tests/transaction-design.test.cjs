@@ -12,6 +12,7 @@ test('calendar ranges include leap day and cross year boundaries', () => {
   assert.equal(period.shiftMonth('2026-01', -1), '2025-12');
   assert.equal(period.shiftMonth('2026-12', 3), '2027-03');
   assert.equal(period.bounds('all', '2026-09').from, '');
+  assert.equal(period.bounds('all', '2026-09').hint, '');
 });
 test('existing operations are classified without treating refunds as spending', () => {
   assert.equal(kind.infer('BANK', 'EXPENSE'), 'expense');

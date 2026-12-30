@@ -8,25 +8,26 @@
 
 <div class="page-narrow" style="max-width:600px;">
 
-  <div class="card" style="padding:20px;margin-bottom:12px;">
-    <div style="font-size:13px;font-weight:600;">Подключённые приложения</div>
-    <p>Подключайте Codex и другие MCP-клиенты через вход в браузере, без копирования токенов.</p>
-    <a class="btn btn-primary" href="/finance/settings/connections">Управлять подключениями</a>
-  </div>
-
-  <div class="card" style="padding:20px;margin-bottom:12px;">
-    <div style="font-size:13px;font-weight:600;">Память ассистента</div>
-    <p>Просматривайте и редактируйте заметки, которые ассистент сохраняет для следующих бесед.</p>
-    <a class="btn btn-primary" href="/finance/settings/memory">Управлять памятью</a>
-  </div>
+  <section class="card settings-links">
+    <div>
+      <h2>Подключённые приложения</h2>
+      <p>Подключайте Codex и другие MCP-клиенты через вход в браузере, без копирования токенов.</p>
+      <a class="btn btn-ghost" href="/finance/settings/connections">Управлять подключениями</a>
+    </div>
+    <div>
+      <h2>Память ассистента</h2>
+      <p>Просматривайте и редактируйте заметки, которые ассистент сохраняет для следующих бесед.</p>
+      <a class="btn btn-ghost" href="/finance/settings/memory">Управлять памятью</a>
+    </div>
+  </section>
 
   <!-- Импорт данных -->
   <div class="card" style="overflow:hidden;margin-bottom:12px;">
     <div style="padding:14px 16px;border-bottom:1px solid var(--border);font-size:13px;font-weight:600;">Импорт данных</div>
     <div style="padding:20px;">
       <div style="font-size:13px;font-weight:500;margin-bottom:4px;">Импорт из CSV</div>
-      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Загрузите выписку из банка или вставьте CSV-данные. На стороне браузера разберётся файл, сопоставите колонки и увидите превью перед сохранением.</p>
-      <a href="/finance/import/csv" class="btn btn-primary" style="margin-bottom:24px;">Открыть импорт CSV</a>
+      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Загрузите выписку из банка или вставьте CSV-данные. Перед сохранением вы сможете сопоставить столбцы и проверить операции.</p>
+      <a href="/finance/import/csv" class="btn btn-ghost">Открыть импорт CSV</a>
 
       <div style="border-top:1px solid var(--border);margin:20px 0 16px;"></div>
 
@@ -36,7 +37,7 @@
       {{else if .HasFinanceData}}
       <p class="form-hint">Импорт GnuCash доступен только в пустую книгу. <a href="#backup">Скачайте резервную копию</a>. Если хотите начать заново, отдельно <a href="#delete-finance">удалите все финансовые данные</a>.</p>
       {{else}}
-      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Загрузите файл базы данных GnuCash (*.sqlite) для импорта счетов и транзакций.</p>
+      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Загрузите файл базы данных GnuCash (*.sqlite) для импорта счетов и операций.</p>
 
       <form id="importForm" enctype="multipart/form-data">
         <div class="form-group">
@@ -75,8 +76,8 @@
     <div style="padding:14px 16px;border-bottom:1px solid var(--border);font-size:13px;font-weight:600;">Резервная копия</div>
     <div style="padding:20px;">
       <div style="font-size:13px;font-weight:500;margin-bottom:4px;">Скачать копию</div>
-      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Все счета и транзакции в одном JSON-файле.</p>
-      <a href="/api/v1/finance/export/json" class="btn btn-primary" style="margin-bottom:24px;">Экспортировать JSON</a>
+      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Все счета и операции в одном JSON-файле.</p>
+      <a href="/api/v1/finance/export/json" class="btn btn-ghost">Экспортировать JSON</a>
 
       <div style="border-top:1px solid var(--border);margin:20px 0 16px;"></div>
 
@@ -246,7 +247,7 @@ document.getElementById('restoreForm').addEventListener('submit', async function
       messageDiv.style.background = 'var(--green-subtle)';
       messageDiv.style.color = 'var(--green)';
       messageDiv.textContent = 'Восстановлено: счетов — ' + data.accounts +
-        ', транзакций — ' + data.transactions + '. Перенаправление...';
+        ', операций — ' + data.transactions + '. Перенаправление...';
       fileInput.value = '';
       setTimeout(function() { window.location.href = '/finance/'; }, 2000);
     } else {

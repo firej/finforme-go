@@ -3,7 +3,7 @@
 
 <div class="topbar">
   {{template "mobile_menu_btn" .}}
-  <div class="topbar-title">Импорт транзакций из CSV</div>
+  <div class="topbar-title">Импорт операций из CSV</div>
 </div>
 
 <style>
@@ -14,8 +14,9 @@
   }
   .csvi-grid { display: grid; gap: 12px; }
   .csvi-grid-2 { grid-template-columns: 1fr 1fr; }
+  .csvi-options { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 12px; align-items: end; }
   @media (max-width: 640px) {
-    .csvi-grid-2 { grid-template-columns: 1fr; }
+    .csvi-grid-2, .csvi-options { grid-template-columns: minmax(0, 1fr); }
   }
   .csvi-table {
     width: 100%; border-collapse: collapse; font-size: 12.5px;
@@ -83,7 +84,7 @@
               style="resize: vertical; font-size: 12px;"></textarea>
   </div>
 
-  <div class="csvi-grid" style="grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+  <div class="csvi-grid csvi-options">
     <div class="form-group" style="margin-bottom:0;">
       <label class="form-label" for="csvi-sep">Разделитель</label>
       <select id="csvi-sep" class="form-select">
@@ -177,7 +178,7 @@
   </div>
 
   <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-    <button type="button" id="csvi-save-btn" class="btn btn-primary">Сохранить транзакции</button>
+    <button type="button" id="csvi-save-btn" class="btn btn-primary">Сохранить операции</button>
     <button type="button" id="csvi-skip-dups" class="btn btn-ghost">Пропустить полные совпадения</button>
     <button type="button" id="csvi-include-all" class="btn btn-ghost">Включить все</button>
     <a href="/finance/" class="btn btn-ghost">Отмена</a>
@@ -908,21 +909,21 @@
         msg.style.display = '';
         msg.className = 'csvi-msg err';
         msg.textContent = 'Ошибка: ' + (res.data.error || 'неизвестная');
-        btn.disabled = false; btn.textContent = 'Сохранить транзакции';
+        btn.disabled = false; btn.textContent = 'Сохранить операции';
         return;
       }
       msg.style.display = '';
       msg.className = 'csvi-msg ok';
       msg.textContent = res.data.already_imported
         ? 'Этот пакет уже импортирован. Открываем счёт…'
-        : 'Сохранено транзакций: ' + (res.data.saved || 0) + '. Перенаправление…';
+        : 'Сохранено операций: ' + (res.data.saved || 0) + '. Перенаправление…';
       setTimeout(function() { window.location.href = '/finance/account/' + srcID; }, 1200);
     })
     .catch(function(err) {
       msg.style.display = '';
       msg.className = 'csvi-msg err';
       msg.textContent = 'Ошибка: ' + err.message;
-      btn.disabled = false; btn.textContent = 'Сохранить транзакции';
+      btn.disabled = false; btn.textContent = 'Сохранить операции';
     });
   });
 })();

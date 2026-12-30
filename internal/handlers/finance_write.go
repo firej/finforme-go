@@ -69,7 +69,7 @@ func (h *Handler) APITransactionMetadataSave(w http.ResponseWriter, r *http.Requ
 	userID, _ := h.getUserID(r)
 	id, err := strconv.ParseInt(r.FormValue("id"), 10, 64)
 	if err != nil {
-		writeFinanceError(w, validationError("Некорректный ID транзакции"))
+		writeFinanceError(w, validationError("Некорректный ID операции"))
 		return
 	}
 	date, err := time.Parse("2006-01-02", r.FormValue("post_date"))

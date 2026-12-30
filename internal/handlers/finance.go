@@ -305,7 +305,7 @@ func (h *Handler) FinanceTransaction(w http.ResponseWriter, r *http.Request) {
 	accounts, _ := h.getAccounts(userID)
 
 	data := h.pageData(userID, "transactions")
-	data["Title"] = "Транзакция"
+	data["Title"] = "Операция"
 	data["Transaction"] = transaction
 	data["MetadataOnly"] = transaction != nil && (len(debit) != 1 || len(credit) != 1)
 	data["CrossCurrency"] = len(debit) == 1 && len(credit) == 1 && debit[0]["commodity_id"] != credit[0]["commodity_id"]
@@ -400,7 +400,7 @@ func (h *Handler) FinanceTransactionsByTag(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	data := h.pageData(userID, "transactions")
-	data["Title"] = fmt.Sprintf("Транзакции с тегом: %s", tag)
+	data["Title"] = fmt.Sprintf("Операции с тегом: %s", tag)
 	data["Tag"] = tag
 	data["Transactions"] = transactions
 	h.renderTemplate(w, "finance_transactions_by_tag.html", data)
