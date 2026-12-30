@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -19,6 +20,13 @@ type accountPageFilter = ledger.PageFilter
 type accountTransactionPage struct {
 	ledger.PageStats
 	Transactions []map[string]any
+}
+
+func (p accountTransactionPage) caption() string {
+	if len(p.Transactions) == 0 {
+		return "Нет операций"
+	}
+	return fmt.Sprintf("%d–%d из %d", p.Offset+1, p.Offset+len(p.Transactions), p.Total)
 }
 
 func parseAccountPageFilter(q url.Values) (accountPageFilter, error) {
@@ -125,5 +133,5 @@ func (h *Handler) APITransactionPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"html": html.String(), "total": page.Total, "income": formatAmount(page.Income), "expense": formatAmount(page.Expense), "income_count": page.IncomeCount, "expense_count": page.ExpenseCount, "offset": page.Offset, "has_more": page.HasMore})
+	json.NewEncoder(w).Encode(map[string]any{"html": html.String(), "caption": page.caption(), "total": page.Total, "income": formatAmount(page.Income), "expense": formatAmount(page.Expense), "income_count": page.IncomeCount, "expense_count": page.ExpenseCount, "offset": page.Offset, "has_more": page.HasMore})
 }

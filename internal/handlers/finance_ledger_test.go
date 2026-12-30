@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/mux"
 )
 
 func TestFinanceLedgerMultipleSplitsAndPages(t *testing.T) {
@@ -65,10 +67,24 @@ func TestFinanceLedgerMultipleSplitsAndPages(t *testing.T) {
 	}
 	// The real page and JSON HTML fragment must render successfully.
 	cookie := authCookie(t, h, 2)
-	w := httptest.NewRecorder()
-	h.APITransactionPage(w, authRequest("GET", "/api/v1/finance/transaction/page?account_id=1&offset=50", nil, cookie))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "account_balance") && !strings.Contains(w.Body.String(), "html") {
-		t.Fatalf("page API: %d %s", w.Code, w.Body.String())
+	for _, tc := range []struct{ query, caption string }{
+		{"", "1–50 из 106"},
+		{"offset=50", "51–100 из 106"},
+		{"offset=100", "101–106 из 106"},
+		{"search=missing", "Нет операций"},
+	} {
+		w := httptest.NewRecorder()
+		r := authRequest("GET", "/finance/account/1?"+tc.query, nil, cookie)
+		h.FinanceAccountView(w, mux.SetURLVars(r, map[string]string{"id": "1"}))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `id="page-caption" role="status">`+tc.caption+"</span>") {
+			t.Fatalf("initial page %q: status %d, missing %q", tc.query, w.Code, tc.caption)
+		}
+		w = httptest.NewRecorder()
+		h.APITransactionPage(w, authRequest("GET", "/api/v1/finance/transaction/page?account_id=1&"+tc.query, nil, cookie))
+		var response struct{ Caption, HTML string }
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != 200 || response.Caption != tc.caption || strings.Contains(response.HTML, `class="tx-row"`) != (tc.caption != "Нет операций") {
+			t.Fatalf("page API %q: status %d, caption %q, err %v", tc.query, w.Code, response.Caption, err)
+		}
 	}
 }
 func TestFinanceLedgerDuplicateDenominators(t *testing.T) {
