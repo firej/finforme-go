@@ -70,12 +70,11 @@ func (h Store) movements(ctx context.Context, userID, accountID int64, f PageFil
 		return page, err
 	}
 	defer tx.Rollback()
-	var owned int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE user_id=? AND id=?`, userID, accountID).Scan(&owned); err != nil {
-		return page, err
-	}
-	if owned != 1 {
+	var kind string
+	if err := tx.QueryRowContext(ctx, `SELECT account_type FROM accounts WHERE user_id=? AND id=?`, userID, accountID).Scan(&kind); err == sql.ErrNoRows {
 		return page, ValidationError("Счёт не найден")
+	} else if err != nil {
+		return page, err
 	}
 	where := "1=1"
 	var args []any
@@ -92,94 +91,43 @@ func (h Store) movements(ctx context.Context, userID, accountID int64, f PageFil
 		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(f.Search) + "%"
 		args = append(args, pattern, pattern, pattern)
 	}
-	// Accumulate in chronological order before applying visibility. Fetch text
-	// and counterparties only for the selected page, in the same read snapshot.
-	rows, err := tx.QueryContext(ctx, `SELECT t.id,a.account_type,s.value_num,s.value_denom,(`+where+`)
+	// Read in display order so focus and offset select a bounded window even
+	// when the number of matches is not yet known.
+	desc := f.Sort != "asc"
+	order := "t.post_date,t.id,s.id"
+	if desc {
+		order = "t.post_date DESC,t.id DESC,s.id"
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,s.value_num,s.value_denom,(`+where+`)
  FROM splits s JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id
- JOIN accounts a ON a.id=s.account_id AND a.user_id=s.user_id
- WHERE s.user_id=? AND s.account_id=? ORDER BY t.post_date,t.id,s.id`, append(args, userID, accountID)...)
+ WHERE s.user_id=? AND s.account_id=? ORDER BY `+order, append(args, userID, accountID)...)
 	if err != nil {
 		return Page{}, err
 	}
 	defer rows.Close()
-	type summary struct {
-		id                       int64
-		income, expense, balance amount.Value
-	}
-	var matches []summary
-	var balance, income, expense, totalIn, totalOut amount.Value
-	var last int64
-	var visible bool
-	finish := func() {
-		if visible {
-			matches = append(matches, summary{last, income, expense, balance})
-			totalIn = totalIn.Add(income)
-			totalOut = totalOut.Add(expense)
-			if income.Sign() > 0 {
-				page.IncomeCount++
-			}
-			if expense.Sign() > 0 {
-				page.ExpenseCount++
-			}
-		}
-		income, expense = amount.Value{}, amount.Value{}
-	}
-	for rows.Next() {
-		var id, n, d int64
-		var kind string
-		var include bool
-		if err := rows.Scan(&id, &kind, &n, &d, &include); err != nil {
-			return Page{}, err
-		}
-		if id != last {
-			finish()
-			last = id
-			visible = include
-		}
-		v, err := amount.Fraction(n, d)
-		if err != nil {
-			return Page{}, err
-		}
-		if kind == "INCOME" {
-			v = v.Neg()
-		}
-		balance = balance.Add(v)
-		if v.Sign() > 0 {
-			income = income.Add(v)
-		} else if v.Sign() < 0 {
-			expense = expense.Sub(v)
-		}
-	}
-	if err := rows.Err(); err != nil {
+	matches, closing, err := scanMovements(rows, &page.PageStats, f, limit, desc)
+	if err != nil {
 		return Page{}, err
 	}
-	finish()
-	page.Total = len(matches)
-	page.Income, page.Expense = totalIn.Float64(), totalOut.Float64()
-	if f.Sort != "asc" {
-		slices.Reverse(matches)
-	}
-	if limit > 0 {
-		if f.Focus > 0 {
-			position := slices.IndexFunc(matches, func(m summary) bool { return m.id == f.Focus })
-			if position < 0 {
-				return Page{}, ValidationError("Операция не найдена на этом счёте")
-			}
-			page.Offset = position / limit * limit
-		}
-		if page.Offset >= page.Total && page.Total > 0 {
-			page.Offset = (page.Total - 1) / limit * limit
-		}
-		if page.Total > 0 {
-			matches = matches[page.Offset:min(page.Total, page.Offset+limit)]
-		}
+	if kind == "INCOME" {
+		page.Income, page.Expense = page.Expense, page.Income
+		page.IncomeCount, page.ExpenseCount = page.ExpenseCount, page.IncomeCount
 	}
 	for chunk := range slices.Chunk(matches, 500) {
 		byID := make(map[int64]*Movement, len(chunk))
 		args := []any{accountID, userID}
 		batch := make([]Movement, len(chunk))
 		for i, m := range chunk {
-			batch[i] = Movement{ID: m.id, Income: m.income.Float64(), Expense: m.expense.Float64(), Balance: m.balance.Float64()}
+			balance := m.balance.Value()
+			if desc {
+				// In reverse order the snapshot contains only later postings.
+				balance = closing.Sub(balance)
+			}
+			income, expense := m.positive.Value(), m.negative.Value().Neg()
+			if kind == "INCOME" {
+				income, expense, balance = expense, income, balance.Neg()
+			}
+			batch[i] = Movement{ID: m.id, Income: income.Float64(), Expense: expense.Float64(), Balance: balance.Float64()}
 			byID[m.id] = &batch[i]
 			args = append(args, m.id)
 		}
@@ -222,4 +170,85 @@ func loadPageDetails(ctx context.Context, tx *sql.Tx, query string, args []any, 
 		}
 	}
 	return rows.Err()
+}
+
+type movementSummary struct {
+	id                          int64
+	positive, negative, balance amount.Sum
+}
+
+// scanMovements keeps one page of visible transactions. Totals cover all
+// matches, while the running balance includes even filtered-out postings.
+func scanMovements(rows *sql.Rows, stats *PageStats, f PageFilter, limit int, desc bool) ([]movementSummary, amount.Value, error) {
+	matches := make([]movementSummary, 0, limit)
+	var running, positive, negative amount.Sum
+	var current movementSummary
+	var started, visible, hasPositive, hasNegative bool
+	selected := limit == 0
+	finish := func() {
+		if !visible {
+			return
+		}
+		if hasPositive {
+			stats.IncomeCount++
+		}
+		if hasNegative {
+			stats.ExpenseCount++
+		}
+		if !desc {
+			current.balance = running
+		}
+		if !selected {
+			// Until the target is reached keep the latest aligned page as
+			// fallback for an offset past the end, or for a focus within it.
+			atOffset := f.Focus <= 0 && stats.Total == f.Offset
+			if stats.Total%limit == 0 || atOffset {
+				matches = matches[:0]
+				stats.Offset = stats.Total
+			}
+			selected = atOffset || (f.Focus > 0 && current.id == f.Focus)
+		}
+		if limit == 0 || len(matches) < limit {
+			matches = append(matches, current)
+		}
+		stats.Total++
+	}
+	var id, n, d int64
+	var include bool
+	for rows.Next() {
+		if err := rows.Scan(&id, &n, &d, &include); err != nil {
+			return nil, amount.Value{}, err
+		}
+		if !started || id != current.id {
+			started = true
+			finish()
+			current = movementSummary{id: id, balance: running}
+			visible, hasPositive, hasNegative = include, false, false
+		}
+		if err := running.AddFraction(n, d); err != nil {
+			return nil, amount.Value{}, err
+		}
+		if !visible {
+			continue
+		}
+		// The denominator has already been validated by running.AddFraction.
+		if n > 0 {
+			hasPositive = true
+			positive.AddFraction(n, d)
+			current.positive.AddFraction(n, d)
+		} else if n < 0 {
+			hasNegative = true
+			negative.AddFraction(n, d)
+			current.negative.AddFraction(n, d)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, amount.Value{}, err
+	}
+	finish()
+	if !selected && f.Focus > 0 {
+		return nil, amount.Value{}, ValidationError("Операция не найдена на этом счёте")
+	}
+	stats.Income, stats.Expense = positive.Value().Float64(), negative.Value().Neg().Float64()
+	return matches, running.Value(), nil
 }
