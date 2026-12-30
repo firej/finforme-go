@@ -20,6 +20,10 @@ type Reconciliation struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+func (r Reconciliation) point(accountID int64) ledger.ReconciliationPoint {
+	return ledger.ReconciliationPoint{AccountID: accountID, Date: r.Date, Expected: amount.Decimal(r.Num, r.Denom), Fraction: r.Denom}
+}
+
 func exportLedgerBackup(tx *sql.Tx, userID int64, data *Data) error {
 	rows, err := tx.Query(`SELECT id,transaction_id,action,source,created_at,before_json,after_json,restored_id FROM transaction_history WHERE user_id=? ORDER BY id`, userID)
 	if err != nil {
@@ -64,32 +68,59 @@ func exportLedgerBackup(tx *sql.Tx, userID int64, data *Data) error {
 	if err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT account_id,as_of,expected_num,expected_denom,ledger_hash,created_at FROM account_reconciliations WHERE user_id=? ORDER BY id`, userID)
+	return nil
+}
+
+type reconciliationExport struct {
+	accounts map[int64]*ledger.ReconciliationFingerprints
+	hashes   []string
+}
+
+func loadReconciliations(tx *sql.Tx, userID int64, data *Data) (*reconciliationExport, error) {
+	rows, err := tx.Query(`SELECT account_id,as_of,expected_num,expected_denom,ledger_hash,created_at FROM account_reconciliations WHERE user_id=? ORDER BY id`, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	hashes := []string{}
+	dates := make(map[int64][]time.Time)
+	result := &reconciliationExport{accounts: make(map[int64]*ledger.ReconciliationFingerprints)}
+	defer rows.Close()
 	for rows.Next() {
 		var item Reconciliation
 		var hash string
 		if err := rows.Scan(&item.AccountID, &item.Date, &item.Num, &item.Denom, &hash, &item.CreatedAt); err != nil {
-			rows.Close()
-			return err
+			return nil, err
 		}
 		data.Reconciliations = append(data.Reconciliations, item)
-		hashes = append(hashes, hash)
+		if _, err := amount.Parse(amount.Decimal(item.Num, item.Denom), item.Denom); err != nil {
+			return nil, ledger.ValidationError(err.Error())
+		}
+		dates[item.AccountID] = append(dates[item.AccountID], item.Date)
+		result.hashes = append(result.hashes, hash)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	for i, item := range data.Reconciliations {
-		out, err := ledger.ReconciliationState(tx, userID, item.AccountID, item.Date, amount.Decimal(item.Num, item.Denom), item.Denom)
+	for _, account := range data.Accounts {
+		if days := dates[account.ID]; len(days) > 0 {
+			if account.Currency == "" {
+				return nil, ledger.ValidationError("Счёт не найден")
+			}
+			result.accounts[account.ID] = ledger.NewReconciliationFingerprints(account.ID, account.AccountType, account.Currency, account.Placeholder, days)
+		}
+	}
+	if len(result.accounts) != len(dates) {
+		return nil, ledger.ValidationError("Счёт не найден")
+	}
+	return result, nil
+}
+
+func (r *reconciliationExport) markStale(items []Reconciliation) error {
+	for i, item := range items {
+		fingerprint, err := r.accounts[item.AccountID].At(item.Date)
 		if err != nil {
 			return err
 		}
-		data.Reconciliations[i].Stale = out.Fingerprint() != hashes[i]
+		items[i].Stale = fingerprint != r.hashes[i]
 	}
 	return nil
 }
@@ -200,7 +231,8 @@ func restoreLedgerBackup(tx *sql.Tx, userID int64, data *Data, accounts, transac
 			return err
 		}
 	}
-	for _, item := range data.Reconciliations {
+	points := make([]ledger.ReconciliationPoint, len(data.Reconciliations))
+	for i, item := range data.Reconciliations {
 		id := accounts[item.AccountID]
 		if id == 0 || item.Date.IsZero() || item.Date.Year() < 1000 || item.Date.Year() > 9999 || item.CreatedAt.IsZero() {
 			return ledger.ValidationError("Некорректная сверка в копии")
@@ -208,10 +240,15 @@ func restoreLedgerBackup(tx *sql.Tx, userID int64, data *Data, accounts, transac
 		if _, err := amount.Digits(item.Denom); err != nil {
 			return ledger.ValidationError(err.Error())
 		}
-		out, err := ledger.ReconciliationState(tx, userID, id, item.Date, amount.Decimal(item.Num, item.Denom), item.Denom)
-		if err != nil {
-			return err
-		}
+		points[i] = item.point(id)
+	}
+	states, err := ledger.ReconciliationStates(tx, userID, points)
+	if err != nil {
+		return err
+	}
+	for i, item := range data.Reconciliations {
+		id := points[i].AccountID
+		out := states[i]
 		hash := out.Fingerprint()
 		if item.Stale || !out.Matches {
 			hash = strings.Repeat("0", 64)

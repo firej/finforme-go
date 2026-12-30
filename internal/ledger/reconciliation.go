@@ -1,10 +1,8 @@
 package ledger
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"fmt"
+	"slices"
 	"time"
 
 	"github.com/evbogdanov/finforme/internal/amount"
@@ -24,73 +22,128 @@ type Reconciliation struct {
 	fraction   int64
 }
 
-// Check accounting balances, not rounded display values. The fingerprint changes
-// even when two later edits happen to cancel each other out financially.
+// ReconciliationPoint describes a saved check at its original currency precision.
+type ReconciliationPoint struct {
+	AccountID int64
+	Date      time.Time
+	Expected  string
+	Fraction  int64
+}
+
+// ReconciliationStates returns results in input order, including repeated dates.
+// Each account is read once through its last cutoff in the caller's snapshot.
+func ReconciliationStates(tx *sql.Tx, userID int64, points []ReconciliationPoint) ([]Reconciliation, error) {
+	byAccount := make(map[int64][]int)
+	for i, p := range points {
+		byAccount[p.AccountID] = append(byAccount[p.AccountID], i)
+	}
+	out := make([]Reconciliation, len(points))
+	for id, indices := range byAccount {
+		slices.SortFunc(indices, func(i, j int) int { return points[i].Date.Compare(points[j].Date) })
+		if err := readReconciliations(tx, userID, id, points, indices, out, true); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func ReconciliationState(tx *sql.Tx, userID, accountID int64, date time.Time, expected string, historicalFraction ...int64) (Reconciliation, error) {
-	out := Reconciliation{AccountID: accountID, Date: date.Format("2006-01-02")}
-	var kind string
-	var placeholder int
-	err := tx.QueryRow(`SELECT a.account_type,a.placeholder,c.mnemonic,c.fraction FROM accounts a JOIN commodities c ON c.id=a.commodity_id WHERE a.user_id=? AND a.id=?`, userID, accountID).Scan(&kind, &placeholder, &out.Currency, &out.fraction)
-	if err == sql.ErrNoRows {
-		return out, ValidationError("Счёт не найден")
-	}
-	if err != nil {
-		return out, err
-	}
-	if placeholder != 0 && len(historicalFraction) == 0 {
-		return out, ValidationError("Сверка доступна только для конечного счёта")
-	}
-	expectedFraction := out.fraction
+	point := ReconciliationPoint{AccountID: accountID, Date: date, Expected: expected}
 	if len(historicalFraction) > 0 {
-		expectedFraction = historicalFraction[0]
+		point.Fraction = historicalFraction[0]
 	}
-	n, err := amount.Parse(expected, expectedFraction)
+	var out [1]Reconciliation
+	err := readReconciliations(tx, userID, accountID, []ReconciliationPoint{point}, []int{0}, out[:], len(historicalFraction) > 0)
+	return out[0], err
+}
+
+func readReconciliations(tx *sql.Tx, userID, accountID int64, points []ReconciliationPoint, indices []int, out []Reconciliation, historical bool) error {
+	var kind, currency string
+	var placeholder int
+	var fraction int64
+	err := tx.QueryRow(`SELECT a.account_type,a.placeholder,c.mnemonic,c.fraction FROM accounts a JOIN commodities c ON c.id=a.commodity_id WHERE a.user_id=? AND a.id=?`, userID, accountID).Scan(&kind, &placeholder, &currency, &fraction)
+	if err == sql.ErrNoRows {
+		return ValidationError("Счёт не найден")
+	}
 	if err != nil {
-		return out, ValidationError(err.Error())
+		return err
 	}
-	var total amount.Value
-	hash := sha256.New()
-	fmt.Fprintf(hash, "%d|%s|%s|%d|", accountID, kind, out.Currency, placeholder)
-	rows, err := tx.Query(`SELECT s.id,s.tx_id,t.post_date,s.value_num,s.value_denom FROM splits s JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id WHERE s.user_id=? AND s.account_id=? AND t.post_date<? ORDER BY s.id`, userID, accountID, date.AddDate(0, 0, 1))
+	if placeholder != 0 && !historical {
+		return ValidationError("Сверка доступна только для конечного счёта")
+	}
+
+	dates := make([]time.Time, len(indices))
+	targets := make([]amount.Value, len(indices))
+	for j, i := range indices {
+		p := points[i]
+		dates[j] = p.Date
+		denom := fraction
+		if historical {
+			denom = p.Fraction
+		}
+		n, err := amount.Parse(p.Expected, denom)
+		if err != nil {
+			return ValidationError(err.Error())
+		}
+		targets[j], err = amount.Fraction(n, denom)
+		if err != nil {
+			return err
+		}
+	}
+	fingerprints := NewReconciliationFingerprints(accountID, kind, currency, placeholder, dates)
+	rows, err := tx.Query(`SELECT s.id,s.tx_id,t.post_date,s.value_num,s.value_denom
+ FROM splits s JOIN transactions t ON t.id=s.tx_id AND t.user_id=s.user_id
+ WHERE s.user_id=? AND s.account_id=? AND t.post_date<? ORDER BY s.id`, userID, accountID, fingerprints.cutoffs[len(indices)-1])
 	if err != nil {
-		return out, err
+		return err
 	}
+	defer rows.Close()
+	changes := make([]amount.Value, len(indices))
+	var id, tid, num, denom int64
+	var posted time.Time
 	for rows.Next() {
-		var id, tid, num, denom int64
-		var posted time.Time
 		if err := rows.Scan(&id, &tid, &posted, &num, &denom); err != nil {
-			rows.Close()
-			return out, err
+			return err
+		}
+		first, err := fingerprints.Add(id, tid, posted, num, denom)
+		if err != nil {
+			return err
+		}
+		if first == len(indices) {
+			continue
 		}
 		posting, err := amount.Fraction(num, denom)
 		if err != nil {
-			rows.Close()
-			return out, fmt.Errorf("invalid split denominator")
+			return err
 		}
-		total = total.Add(posting)
-		fmt.Fprintf(hash, "%d/%d/%s/%d/%d;", id, tid, posted.Format("2006-01-02T15:04:05"), num, denom)
+		// Add once to the first affected period. The running sum below includes
+		// this posting in all later checks, even for a backdated transaction.
+		changes[first] = changes[first].Add(posting)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return out, err
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	// Match the positive income balance used in the account UI; liabilities retain
-	// their accounting sign, so credit-card debt is entered as a negative balance.
-	if kind == "INCOME" {
-		total = total.Neg()
+	var total amount.Value
+	for j, i := range indices {
+		if kind == "INCOME" {
+			total = total.Sub(changes[j])
+		} else {
+			total = total.Add(changes[j])
+		}
+		delta := total.Sub(targets[j])
+		out[i] = Reconciliation{
+			AccountID:  accountID,
+			Date:       points[i].Date.Format(time.DateOnly),
+			Currency:   currency,
+			Actual:     total.Rat().FloatString(8),
+			Expected:   targets[j].Rat().FloatString(8),
+			Difference: delta.Rat().FloatString(8),
+			Matches:    delta.Sign() == 0,
+			hash:       fingerprints.groups.at(j),
+			fraction:   fraction,
+		}
 	}
-	target, err := amount.Fraction(n, expectedFraction)
-	if err != nil {
-		return out, err
-	}
-	delta := total.Sub(target)
-	out.Actual = total.Rat().FloatString(8)
-	out.Expected = target.Rat().FloatString(8)
-	out.Difference = delta.Rat().FloatString(8)
-	out.Matches = delta.Sign() == 0
-	out.hash = hex.EncodeToString(hash.Sum(nil))
-	return out, nil
+	return nil
 }
 
 func (h Store) Reconcile(userID, accountID int64, date time.Time, expected string, save bool) (Reconciliation, error) {

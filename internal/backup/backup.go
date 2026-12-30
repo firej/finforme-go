@@ -165,21 +165,27 @@ func Export(db *sql.DB, userID int64) (*Data, error) {
 		return nil, fmt.Errorf("failed to read transactions: %w", err)
 	}
 
+	checks, err := loadReconciliations(tx, userID, data)
+	if err != nil {
+		return nil, err
+	}
+	// Global ID order preserves each transaction's split order and each
+	// account's original reconciliation fingerprint, including backdated edits.
 	splitRows, err := tx.Query(`
-		SELECT tx_id, account_id, value_num, value_denom
+		SELECT id, tx_id, account_id, value_num, value_denom
 		FROM splits
 		WHERE user_id = ?
-		ORDER BY tx_id, id
+		ORDER BY id
 	`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query splits: %w", err)
 	}
 	defer splitRows.Close()
 
+	var splitID, txID int64
 	for splitRows.Next() {
-		var txID int64
 		var s Split
-		if err := splitRows.Scan(&txID, &s.AccountID, &s.ValueNum, &s.ValueDenom); err != nil {
+		if err := splitRows.Scan(&splitID, &txID, &s.AccountID, &s.ValueNum, &s.ValueDenom); err != nil {
 			return nil, fmt.Errorf("failed to scan split: %w", err)
 		}
 		if !exportedAccounts[s.AccountID] {
@@ -189,12 +195,24 @@ func Export(db *sql.DB, userID int64) (*Data, error) {
 		if !ok {
 			return nil, fmt.Errorf("orphan split in backup")
 		}
+		if series := checks.accounts[s.AccountID]; series != nil {
+			posted, err := time.Parse(time.RFC3339, data.Transactions[idx].PostDate)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := series.Add(splitID, txID, posted, s.ValueNum, s.ValueDenom); err != nil {
+				return nil, err
+			}
+		}
 		data.Transactions[idx].Splits = append(data.Transactions[idx].Splits, s)
 	}
 	if err := splitRows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read splits: %w", err)
 	}
 
+	if err := checks.markStale(data.Reconciliations); err != nil {
+		return nil, err
+	}
 	data.Commodities, err = exportBackupCommodities(tx, userID)
 	if err != nil {
 		return nil, err
