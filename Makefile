@@ -1,4 +1,4 @@
-.PHONY: build run clean test help up down logs shell docker docker-run docker-stop deploy deploy-bot deploy-all db-shell bot-build bot-run bot-dev
+.PHONY: build run clean test bench-finance help up down logs shell docker docker-run docker-stop deploy deploy-bot deploy-all db-shell bot-build bot-run bot-dev
 
 # Переменные
 BINARY_NAME=finforme
@@ -34,6 +34,10 @@ test: ## Запустить тесты
 	@echo "$(GREEN)Запуск тестов...$(NC)"
 	@go test -v ./...
 	@node --test tests/*.test.cjs
+
+bench-finance: ## Замерить финансовые операции на отдельной MariaDB (100 тыс. операций)
+	@test -n "$$FINFORME_TEST_MYSQL_DSN" || { echo "Укажите FINFORME_TEST_MYSQL_DSN для отдельной тестовой MariaDB"; exit 1; }
+	@go test ./internal/handlers -run '^$$' -bench '^BenchmarkFinance100k$$' -benchmem -benchtime=3x -count=1 -timeout=30m
 
 deps: ## Установить зависимости
 	@echo "$(GREEN)Установка зависимостей...$(NC)"

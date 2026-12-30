@@ -21,7 +21,7 @@ import (
 )
 
 // buildTestTemplates загружает все шаблоны с той же funcMap, что и основной код.
-func buildTestTemplates(t *testing.T) *template.Template {
+func buildTestTemplates(t testing.TB) *template.Template {
 	t.Helper()
 
 	funcMap := template.FuncMap{

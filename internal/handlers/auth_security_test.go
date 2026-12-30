@@ -22,7 +22,7 @@ import (
 
 // FINFORME_TEST_MYSQL_DSN must point to a disposable server with CREATE DATABASE
 // permissions. Each test creates and drops its own database, never existing data.
-func authTestHandler(t *testing.T) *Handler {
+func authTestHandler(t testing.TB) *Handler {
 	t.Helper()
 	var db *sql.DB
 	var err error
@@ -89,7 +89,7 @@ func authTestHandler(t *testing.T) *Handler {
 	return &Handler{db: db, store: store, templates: buildTestTemplates(t)}
 }
 
-func authCookie(t *testing.T, h *Handler, id int64) *http.Cookie {
+func authCookie(t testing.TB, h *Handler, id int64) *http.Cookie {
 	t.Helper()
 	w := httptest.NewRecorder()
 	if err := h.setUserID(w, httptest.NewRequest("GET", "/", nil), id); err != nil {
